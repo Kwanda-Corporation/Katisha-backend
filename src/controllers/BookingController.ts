@@ -1,0 +1,1443 @@
+import { Response } from 'express';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import Booking from '../models/Booking';
+import User from '../models/User';
+import Route from '../models/Route';
+import Agency from '../models/Agency';
+import Payment from '../models/Payment';
+
+import Ticket from '../models/Ticket';
+import DepartureBlock from '../models/DepartureBlock';
+import Notification from '../models/Notification';
+import SystemSetting from '../models/SystemSetting';
+import { sendSuccess, sendError } from '../utils/response';
+import { pricingBreakdown } from '../utils/serviceFee';
+import { AuthRequest } from '../middlewares/auth';
+import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
+import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
+import { paymentService } from '../services/PaymentService';
+
+import { getKigaliTomorrowStr } from '../utils/time';
+import { generateSecureTicket } from '../utils/ticket';
+import { generateTicketImage } from '../utils/ticketImage';
+import { emitToAgency, emitToUser } from '../services/SocketService';
+import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
+import path from 'path';
+import fs from 'fs';
+import { env } from '../config/env';
+
+export const PAYOUT_FEE = 60;
+export const DEPOSIT_FEE_RATE = 0.01;
+
+async function getPayoutConfig() {
+  const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
+  return {
+    phone: ((phoneSetting?.value as string) || '').trim(),
+    method: 'mom' as const,
+  };
+}
+
+function computeFees(payAmount: number, systemFee: number, agencyAmount: number) {
+  const depositFee = Math.round(payAmount * DEPOSIT_FEE_RATE);
+  const payoutAmount = agencyAmount;
+  // No per-booking payout fee: nightly batch pays once per day, its cost is
+  // tracked on PayoutBatch, not here.
+  const netSystemFee = systemFee - depositFee;
+  return { depositFee, payoutAmount, netSystemFee };
+}
+
+/**
+ * Generates and stores the ticket for a booking, then emits the "ticket_uploaded"
+ * event. Only called once a booking is genuinely paid (free tickets, the simulated
+ * dev env, or a pawaPay deposit verified as COMPLETED in trackBooking) — never on
+ * payment initiation.
+ */
+export async function issueTicketForBooking(booking: any, payment: any): Promise<void> {
+  const agency = booking.agency?.name ? booking.agency : (await Agency.findById(booking.agency));
+  const route = booking.route?.origin ? booking.route : (await Route.findById(booking.route));
+
+  const ticketData = await generateTicketImage({
+    referenceCode: booking.referenceCode,
+    origin: booking.origin,
+    destination: booking.destination,
+    pickupPoint: booking.pickupPoint,
+    travelDate: new Date(booking.travelDate).toISOString().split('T')[0],
+    travelTime: booking.travelTime,
+    seats: booking.seats,
+    seatNumbers: booking.seatNumbers,
+    totalAmount: booking.totalAmount,
+    passengerName: booking.passengerDetails?.[0]?.name || booking.guestName || 'Passenger',
+    passengerPhone: booking.passengerDetails?.[0]?.phone || booking.guestPhone || '',
+    agencyName: agency?.name || 'Katisha',
+    paymentRef: payment?._id?.toString(),
+    estimatedDuration: route?.estimatedDuration,
+  });
+
+  const ticketFileName = `ticket-${booking.referenceCode}-${Date.now()}`;
+  const ticketImageUrl = await uploadBuffer(ticketData.buffer, ticketFileName);
+
+  let ticket = await Ticket.findOne({ booking: booking._id });
+  if (ticket) {
+    ticket.imageUrl = ticketImageUrl;
+    ticket.watermarkUrl = ticketImageUrl;
+    ticket.qrCode = ticketData.hash;
+    ticket.hash = ticketData.hash;
+    await ticket.save();
+  } else {
+    ticket = await Ticket.create({
+      booking: booking._id,
+      imageUrl: ticketImageUrl,
+      watermarkUrl: ticketImageUrl,
+      qrCode: ticketData.hash,
+      hash: ticketData.hash,
+    });
+  }
+
+  await Booking.findByIdAndUpdate(booking._id, {
+    ticketImage: ticketImageUrl,
+    ticketHash: ticketData.hash,
+  });
+
+  if (booking.user) {
+    emitToUser(booking.user.toString(), 'ticket_uploaded', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+      ticketImage: ticketImageUrl,
+    });
+  }
+}
+
+function getEffectiveTicketPrice(route: any, _destination: string): number {
+  return Number(route.price);
+}
+
+export async function createBooking(req: AuthRequest, res: Response) {
+  try {
+    const {
+      routeId, agencyId, journeyType, origin, pickupPoint, destination,
+      travelDate, travelTime, seats, passengerDetails,
+      paymentMethod, phone,
+      isBulkBooking, purpose, pickupDistrict, pickupDescription, contactPhone,
+    } = req.body;
+
+    if (!req.user) {
+      return sendError(res, 'You must be logged in to create a booking', 401);
+    }
+
+    if (!routeId || !agencyId || !journeyType || !origin || !destination || !travelDate || !travelTime || !seats || !paymentMethod || !phone) {
+      return sendError(res, 'Missing required booking fields');
+    }
+
+    // Fetch authenticated user's profile for ticket data
+    const userProfile = await User.findById(req.user.userId).select('name phone');
+    const passengerName = userProfile?.name || 'Passenger';
+    // The phone entered for THIS booking is the number that receives the
+    // payment prompt — always prefer it over the (possibly stale/corrupt)
+    // phone saved on the user's profile.
+    const bookingPhone = String(phone || '').replace(/\D/g, '');
+    const profilePhone = String(userProfile?.phone || '').replace(/\D/g, '');
+    const passengerPhone = (() => {
+      for (const candidate of [bookingPhone, profilePhone]) {
+        if (!candidate) continue;
+        const local = candidate.startsWith('250') ? candidate.slice(3) : candidate;
+        const clean = local.replace(/^0+/, '');
+        if (clean.length >= 9) return `250${clean.slice(0, 9)}`;
+      }
+      return phone;
+    })();
+
+    const route = await Route.findById(routeId);
+    if (!route) return sendError(res, 'Route not found', 404);
+
+    const agency = await Agency.findById(agencyId);
+    if (!agency) return sendError(res, 'Agency not found', 404);
+
+    const checkDate = new Date(travelDate);
+    checkDate.setHours(0, 0, 0, 0);
+    const isBlocked = await DepartureBlock.findOne({
+      agency: agencyId,
+      route: routeId,
+      travelDate: checkDate,
+      travelTime,
+    });
+    if (isBlocked) {
+      return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
+    }
+
+    // Travel date must be tomorrow or later (Kigali time).
+    const tomorrowStr = getKigaliTomorrowStr();
+    if (String(travelDate) < tomorrowStr) {
+      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    }
+
+    const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+
+    const effectivePrice = getEffectiveTicketPrice(route, destination);
+    const totalAmount = effectivePrice * seats;
+    const referenceCode = generateBookingRef();
+
+    const breakdown = pricingBreakdown(effectivePrice, seats);
+    let systemFee = breakdown.bookingFee;
+    let agencyAmount = totalAmount;
+    let payAmount = totalAmount + systemFee;
+
+    if (req.body.useFreeTicket && req.user) {
+      const user = await User.findById(req.user.userId);
+      if (user && user.freeTickets > 0) {
+        user.freeTickets -= 1;
+        await user.save();
+        systemFee = 0;
+        agencyAmount = totalAmount;
+        payAmount = 0;
+      }
+    }
+
+    const payoutConfig = await getPayoutConfig();
+    const { depositFee, payoutAmount, netSystemFee } = computeFees(payAmount, systemFee, agencyAmount);
+
+    const bookingData: any = {
+      agency: agencyId,
+      route: routeId,
+      journeyType,
+      origin,
+      destination,
+      travelDate: new Date(travelDate),
+      travelTime,
+      seats,
+      seatNumbers,
+      passengerDetails: passengerDetails?.length ? passengerDetails : [{ name: passengerName, phone: passengerPhone }],
+      totalAmount,
+      systemFee,
+      agencyAmount,
+      depositFee,
+      payoutFee: 0,
+      netSystemFee,
+      pricing: {
+        ticketPrice: breakdown.ticketPrice,
+        seats: breakdown.seats,
+        totalTicketValue: breakdown.totalTicketValue,
+        perTicketFee: breakdown.perTicketFee,
+        multiPassengerRate: breakdown.multiPassengerRate,
+        bookingFee: systemFee,
+        depositCost: breakdown.depositCost,
+        payoutCost: breakdown.payoutCost,
+        margin: systemFee > 0 ? breakdown.margin : 0,
+        customerTotal: payAmount,
+      },
+      payoutAmount: payAmount > 0 ? payoutAmount : 0,
+      payoutTo: payAmount > 0 ? payoutConfig.phone : undefined,
+      payoutStatus: 'pending',
+      referenceCode,
+      paymentMethod,
+      status: 'confirmed',
+      isGuest: false,
+      freeTicketUsed: payAmount === 0,
+      isBulkBooking: isBulkBooking || false,
+      purpose: purpose || undefined,
+      pickupDistrict: pickupDistrict || undefined,
+      pickupDescription: pickupDescription || undefined,
+      contactPhone: contactPhone || undefined,
+    };
+
+    bookingData.user = req.user.userId;
+    if (req.user.email) bookingData.guestEmail = req.user.email;
+
+    const booking = await Booking.create(bookingData);
+
+    let payment: any = null;
+    if (payAmount > 0) {
+      let result;
+      try {
+        result = await paymentService.initiateCollection({
+          amount: payAmount,
+          currency: 'RWF',
+          phoneNumber: passengerPhone,
+          method: paymentMethod,
+          bookingId: booking._id.toString(),
+        });
+      } catch (initErr: any) {
+        // pawaPay rejected the deposit at initiation — no payment was placed, so
+        // remove the booking (and its held seats) instead of leaving an orphan.
+        await Payment.deleteMany({ booking: booking._id }).catch(() => {});
+        await Booking.findByIdAndDelete(booking._id).catch(() => {});
+        throw initErr;
+      }
+      payment = result.payment;
+
+      // A deposit was only INITIATED — it is not paid until pawaPay confirms
+      // the collection (COMPLETED). Real payments stay "processing" and the
+      // ticket is issued in trackBooking after verification, never here. Only
+      // the simulated local dev env marks payments paid immediately.
+      if (env.paymentEnv === 'development') {
+        booking.paymentStatus = 'paid';
+      } else {
+        booking.paymentStatus = 'processing';
+      }
+      booking.paymentRef = payment._id?.toString();
+      booking.transactionRef = payment.transactionId;
+
+      // Pay out the fare (minus the 60 RWF payout fee) to the system admin's phone
+      // ── Changed: no immediate payout. Funds accrue as `pending_disbursement` and
+      //    are sent in ONE nightly batch (00:00 CAT) to the configured phone number,
+      //    so one pawaPay fee is charged per day instead of per booking.
+      booking.payoutStatus = 'pending_disbursement';
+      await booking.save();
+    } else {
+      booking.paymentStatus = 'paid';
+      booking.payoutStatus = 'skipped';
+      await booking.save();
+    }
+
+    // Auto-generate the ticket immediately, but ONLY when the payment is already
+    // confirmed (free tickets / simulated dev env). Real payments stay
+    // "processing" here; the ticket is issued in trackBooking after pawaPay
+    // verifies the collection as COMPLETED.
+    if (booking.paymentStatus === 'paid') {
+      try {
+        await issueTicketForBooking(booking, payment);
+      } catch (ticketErr) {
+        console.error('Auto-ticket generation failed (non-fatal):', ticketErr);
+      }
+    }
+
+    if (booking.status === 'confirmed') {
+      emitToAgency(agencyId, 'booking_confirmed', {
+        booking: booking.toObject(),
+        message: `Booking confirmed ${referenceCode} - ${totalAmount} RWF`,
+      });
+    } else {
+      emitToAgency(agencyId, 'new_booking', {
+        booking: booking.toObject(),
+        message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+      });
+    }
+
+    // Find agency admin first (needed for notification logic)
+    let agencyAdminUser: any = null;
+    try {
+      agencyAdminUser = await User.findOne({ agency: agencyId, role: 'agency_admin' });
+    } catch (e) { /* ignore */ }
+
+    // Notify booking user (skip if the user IS the agency admin - they get the agency notification instead)
+    if (req.user && !(req.user.role === 'agency_admin' && req.user.userId?.toString() === agencyAdminUser?._id?.toString())) {
+      await Notification.create({
+        user: req.user.userId,
+        booking: booking._id,
+        type: booking.status === 'confirmed' ? 'booking_confirmed' : 'booking_created',
+        title: booking.status === 'confirmed' ? 'Booking Confirmed' : 'Booking Created',
+        message: booking.status === 'confirmed'
+          ? `Your booking ${referenceCode} has been confirmed. Total: ${totalAmount} RWF`
+          : `Your booking ${referenceCode} has been created. Total: ${totalAmount} RWF`,
+      });
+    }
+
+    // Notify agency admin
+    if (agencyAdminUser) {
+      const passengerName = booking.passengerDetails?.[0]?.name || (req.user ? 'Customer' : 'Guest');
+      await Notification.create({
+        user: agencyAdminUser._id,
+        booking: booking._id,
+        type: 'booking_created',
+        title: 'New Booking Received',
+        message: `New booking ${referenceCode} from ${passengerName}. Route: ${origin} → ${destination}. Total: ${totalAmount} RWF`,
+      });
+    }
+
+    // Notify system admin
+    try {
+      const systemAdmins = await User.find({ role: 'system_admin' }).select('_id');
+      const passengerName = booking.passengerDetails?.[0]?.name || (req.user ? 'Customer' : 'Guest');
+      for (const admin of systemAdmins) {
+        await Notification.create({
+          user: admin._id,
+          booking: booking._id,
+          type: 'booking_created',
+          title: 'New Platform Booking',
+          message: `New booking ${referenceCode} (${passengerName}) on ${agency.name}. Route: ${origin} → ${destination}. Total: ${totalAmount} RWF`,
+        });
+      }
+    } catch (notifErr) {
+      console.warn('System admin notification failed:', notifErr);
+    }
+
+    // Reload booking with populated fields for the response
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('agency', 'name logo')
+      .populate('route', 'origin destination price');
+
+    return sendSuccess(res, {
+      booking: populatedBooking || booking,
+      paymentStatus: booking.paymentStatus,
+      paymentRef: (payment as any)?.depositId,
+    }, 'Booking created successfully', 201);
+  } catch (error: any) {
+    return sendError(res, error.message || 'Booking creation failed', 500);
+  }
+}
+
+export async function createGuestBooking(req: AuthRequest, res: Response) {
+  try {
+    const {
+      routeId, agencyId, journeyType, origin, pickupPoint, destination,
+      travelDate, travelTime, seats, passengerDetails,
+      paymentMethod, phone,
+      guestName, contactPhone,
+    } = req.body;
+
+    if (!routeId || !agencyId || !journeyType || !origin || !destination || !travelDate || !travelTime || !seats || !paymentMethod || !phone) {
+      return sendError(res, 'Missing required booking fields');
+    }
+    if (!guestName) {
+      return sendError(res, 'Guest name is required for guest booking');
+    }
+
+    const route = await Route.findById(routeId);
+    if (!route) return sendError(res, 'Route not found', 404);
+
+    const agency = await Agency.findById(agencyId);
+    if (!agency) return sendError(res, 'Agency not found', 404);
+
+    const checkDate = new Date(travelDate);
+    checkDate.setHours(0, 0, 0, 0);
+    const isBlocked = await DepartureBlock.findOne({
+      agency: agencyId,
+      route: routeId,
+      travelDate: checkDate,
+      travelTime,
+    });
+    if (isBlocked) {
+      return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
+    }
+
+    // Travel date must be tomorrow or later (Kigali time).
+    const tomorrowStr = getKigaliTomorrowStr();
+    if (String(travelDate) < tomorrowStr) {
+      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    }
+
+    const normalizedPhone = phone.replace(/\D/g, '');
+    const cleanPhone = normalizedPhone.startsWith('250') ? normalizedPhone : `250${normalizedPhone.replace(/^0+/, '')}`;
+
+    // Try to find existing user by phone, or create a new one
+    let user = await User.findOne({ phone: cleanPhone });
+    let isNewUser = false;
+
+    if (!user) {
+      isNewUser = true;
+      const baseUsername = `guest_${cleanPhone.replace(/\D/g, '')}`;
+      let username = baseUsername;
+      let counter = 1;
+      while (await User.findOne({ username })) {
+        username = `${baseUsername}${counter}`;
+        counter++;
+      }
+
+      const randomPassword = crypto.randomBytes(16).toString('hex');
+      const hashedPassword = await bcrypt.hash(randomPassword, 12);
+
+      user = await User.create({
+        username: username.toLowerCase(),
+        password: hashedPassword,
+        name: guestName,
+        phone: cleanPhone,
+        role: 'user',
+        language: 'en',
+      });
+    } else if (user.name !== guestName) {
+      // Update existing user's name to match what the guest entered
+      user.name = guestName;
+      await user.save();
+    }
+
+    const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+
+    const effectivePrice = getEffectiveTicketPrice(route, destination);
+    const totalAmount = effectivePrice * seats;
+    const referenceCode = generateBookingRef();
+
+    const breakdown = pricingBreakdown(effectivePrice, seats);
+    const systemFee = breakdown.bookingFee;
+    const agencyAmount = totalAmount;
+    const payAmount = totalAmount + systemFee;
+
+    const payoutConfig = await getPayoutConfig();
+    const { depositFee, payoutAmount, netSystemFee } = computeFees(payAmount, systemFee, agencyAmount);
+
+    const bookingData: any = {
+      agency: agencyId,
+      route: routeId,
+      journeyType,
+      origin,
+      destination,
+      travelDate: new Date(travelDate),
+      travelTime,
+      seats,
+      seatNumbers,
+      passengerDetails: passengerDetails?.length ? passengerDetails : [{ name: guestName, phone: cleanPhone }],
+      totalAmount,
+      systemFee,
+      agencyAmount,
+      depositFee,
+      payoutFee: 0,
+      netSystemFee,
+      pricing: {
+        ticketPrice: breakdown.ticketPrice,
+        seats: breakdown.seats,
+        totalTicketValue: breakdown.totalTicketValue,
+        perTicketFee: breakdown.perTicketFee,
+        multiPassengerRate: breakdown.multiPassengerRate,
+        bookingFee: systemFee,
+        depositCost: breakdown.depositCost,
+        payoutCost: breakdown.payoutCost,
+        margin: breakdown.margin,
+        customerTotal: payAmount,
+      },
+      payoutAmount,
+      payoutTo: payoutConfig.phone,
+      payoutStatus: 'pending',
+      referenceCode,
+      paymentMethod,
+      status: 'confirmed',
+      isGuest: true,
+      guestPhone: cleanPhone,
+      guestName,
+      contactPhone: contactPhone || undefined,
+      freeTicketUsed: false,
+      isBulkBooking: false,
+      user: user._id,
+    };
+
+    const booking = await Booking.create(bookingData);
+
+    let payment: any = null;
+    if (payAmount > 0) {
+      let result;
+      try {
+        result = await paymentService.initiateCollection({
+          amount: payAmount,
+          currency: 'RWF',
+          phoneNumber: cleanPhone,
+          method: paymentMethod,
+          bookingId: booking._id.toString(),
+        });
+      } catch (initErr: any) {
+        // pawaPay rejected the deposit at initiation — no payment was placed, so
+        // remove the booking (and its held seats) instead of leaving an orphan.
+        await Payment.deleteMany({ booking: booking._id }).catch(() => {});
+        await Booking.findByIdAndDelete(booking._id).catch(() => {});
+        throw initErr;
+      }
+      payment = result.payment;
+
+      // Deposit initiated, not yet paid — see createBooking for details. The
+      // ticket is only issued after pawaPay verifies the collection as COMPLETED.
+      if (env.paymentEnv === 'development') {
+        booking.paymentStatus = 'paid';
+      } else {
+        booking.paymentStatus = 'processing';
+      }
+      booking.paymentRef = payment._id?.toString();
+      booking.transactionRef = payment.transactionId;
+
+      booking.payoutStatus = 'pending_disbursement';
+      await booking.save();
+    } else {
+      booking.paymentStatus = 'paid';
+      booking.payoutStatus = 'skipped';
+      await booking.save();
+    }
+
+    // Auto-generate the ticket, but ONLY when the payment is already confirmed
+    // (simulated dev env). Real payments stay "processing" here; the ticket is
+    // issued in trackBooking after pawaPay verifies the collection as COMPLETED.
+    if (booking.paymentStatus === 'paid') {
+      try {
+        await issueTicketForBooking(booking, payment);
+      } catch (ticketErr) {
+        console.error('Auto-ticket generation failed (non-fatal):', ticketErr);
+      }
+    }
+
+    if (booking.status === 'confirmed') {
+      emitToAgency(agencyId, 'booking_confirmed', {
+        booking: booking.toObject(),
+        message: `Booking confirmed ${referenceCode} - ${totalAmount} RWF`,
+      });
+    } else {
+      emitToAgency(agencyId, 'new_booking', {
+        booking: booking.toObject(),
+        message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+      });
+    }
+
+    // Generate auth tokens so the guest is auto-logged in
+    const tokenPayload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(tokenPayload);
+    const refreshTokenVal = generateRefreshToken(tokenPayload);
+
+    user.refreshToken = refreshTokenVal;
+    await user.save();
+
+    // Notify agency admin
+    let agencyAdminUser: any = null;
+    try {
+      agencyAdminUser = await User.findOne({ agency: agencyId, role: 'agency_admin' });
+    } catch (e) { /* ignore */ }
+
+    if (agencyAdminUser) {
+      await Notification.create({
+        user: agencyAdminUser._id,
+        booking: booking._id,
+        type: 'booking_created',
+        title: 'New Booking Received',
+        message: `New booking ${referenceCode} from ${guestName}. Route: ${origin} → ${destination}. Total: ${totalAmount} RWF`,
+      });
+    }
+
+    try {
+      const systemAdmins = await User.find({ role: 'system_admin' }).select('_id');
+      for (const admin of systemAdmins) {
+        await Notification.create({
+          user: admin._id,
+          booking: booking._id,
+          type: 'booking_created',
+          title: 'New Platform Booking',
+          message: `New booking ${referenceCode} (${guestName}) on ${agency.name}. Route: ${origin} → ${destination}. Total: ${totalAmount} RWF`,
+        });
+      }
+    } catch (notifErr) {
+      console.warn('System admin notification failed:', notifErr);
+    }
+
+    const populatedBooking = await Booking.findById(booking._id)
+      .populate('agency', 'name logo')
+      .populate('route', 'origin destination price');
+
+    return sendSuccess(res, {
+      booking: populatedBooking || booking,
+      paymentStatus: booking.paymentStatus,
+      paymentRef: (payment as any)?.depositId,
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      accessToken,
+      refreshToken: refreshTokenVal,
+    }, 'Booking created successfully', 201);
+  } catch (error: any) {
+    return sendError(res, error.message || 'Guest booking failed', 500);
+  }
+}
+
+export async function getUserBookings(req: AuthRequest, res: Response) {
+  try {
+    const filter: any = {};
+    
+    if (req.user) {
+      const conditions: any[] = [{ user: req.user.userId }];
+      if (req.user.email) {
+        conditions.push({ guestEmail: req.user.email });
+      }
+      filter.$or = conditions;
+    } else if (req.query.email) {
+      filter.guestEmail = req.query.email;
+    } else if (req.query.phone) {
+      filter.guestPhone = req.query.phone;
+    }
+
+    if (req.query.status) {
+      filter.status = req.query.status;
+    } else {
+      // A booking is only "placed" once its payment is confirmed. Processing or
+      // failed payments must NOT appear in the user's trips — a ticket is only
+      // issued after pawaPay verifies the deposit as COMPLETED.
+      filter.paymentStatus = 'paid';
+    }
+    if (req.query.referenceCode) filter.referenceCode = req.query.referenceCode;
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 50));
+    const skip = (page - 1) * limit;
+
+    const total = await Booking.countDocuments(filter);
+    const bookings = await Booking.find(filter)
+      .populate('user', 'name email phone')
+      .populate('agency', 'name logo')
+      .populate('route', 'origin destination price')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
+
+    return sendSuccess(res, { bookings, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getAgencyBookings(req: AuthRequest, res: Response) {
+  try {
+    if (!req.user?.agency) return sendError(res, 'No agency assigned', 400);
+
+    const filter: any = { agency: req.user.agency };
+    if (req.query.status) filter.status = req.query.status;
+
+    if (req.query.startDate && req.query.endDate) {
+      filter.travelDate = {
+        $gte: new Date(req.query.startDate as string),
+        $lte: new Date(req.query.endDate as string),
+      };
+    } else if (req.query.date) {
+      const date = new Date(req.query.date as string);
+      filter.travelDate = { $gte: date, $lte: new Date(date.getTime() + 86400000) };
+    }
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const skip = (page - 1) * limit;
+
+    const total = await Booking.countDocuments(filter);
+    const bookings = await Booking.find(filter)
+      .populate('user', 'name email phone')
+      .populate('route', 'origin destination price via')
+      .populate('handledBy', 'name username')
+      .populate('confirmedBy', 'name username')
+      .populate('rejectedBy', 'name username')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
+
+    return sendSuccess(res, { bookings, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getBooking(req: AuthRequest, res: Response) {
+  try {
+    const booking = await Booking.findById(req.params.id)
+      .populate('agency', 'name logo phone email')
+      .populate('route', 'origin destination via price')
+      .populate('user', 'name email phone')
+      .populate('confirmedBy', 'name');
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (req.user?.role === 'regular_user') {
+      const isOwner = booking.user?.toString() === req.user.userId;
+      const isGuestMatch = booking.isGuest && booking.guestPhone && booking.guestPhone === req.user.email;
+      if (!isOwner && !isGuestMatch) {
+        return sendError(res, 'Access denied', 403);
+      }
+    }
+    
+    const ticket = await Ticket.findOne({ booking: booking._id });
+
+    return sendSuccess(res, { booking, ticket });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function trackBooking(req: AuthRequest, res: Response) {
+  try {
+    const { referenceCode } = req.params;
+    
+    const booking = await Booking.findOne({ referenceCode })
+      .populate('user', 'name email phone')
+      .populate('agency', 'name logo phone email')
+      .populate('route', 'origin destination via price')
+      .populate('confirmedBy', 'name');
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    // Verify the pawaPay collection: a booking only becomes paid when pawaPay
+    // reports the deposit as COMPLETED. The ticket is issued here, never at
+    // booking creation for a real payment.
+    if (booking.paymentStatus === 'processing' && env.paymentEnv !== 'development') {
+      const payment = await Payment.findOne({ booking: booking._id, depositId: { $exists: true, $ne: '' } });
+      if (payment?.depositId) {
+        try {
+          const { status } = await paymentService.verifyCollection(payment.depositId);
+          if (status === 'COMPLETED') {
+            booking.paymentStatus = 'paid';
+            payment.status = 'paid';
+            payment.transactionId = payment.transactionId || `PAY-${Date.now()}`;
+            await Promise.all([booking.save(), payment.save()]);
+
+            const existingTicket = await Ticket.findOne({ booking: booking._id });
+            if (!existingTicket) {
+              await issueTicketForBooking(booking, payment);
+            }
+
+            if (booking.user) {
+              emitToUser(booking.user.toString(), 'booking_status', {
+                bookingId: booking._id,
+                referenceCode: booking.referenceCode,
+                status: 'confirmed',
+              });
+            }
+          } else if (['FAILED', 'REJECTED', 'EXPIRED', 'NOT_FOUND'].includes(status)) {
+            // Terminal failure from pawaPay — mark both records failed and cancel
+            // the booking so the unpaid seat is released and it never shows up in
+            // the user's trips (a booking is only "placed" once payment is paid).
+            booking.paymentStatus = 'failed';
+            payment.status = 'failed';
+            booking.status = 'cancelled';
+            await Promise.all([booking.save(), payment.save()]);
+          }
+          // else: PROCESSING / ACCEPTED — the deposit is still in flight; the
+          // booking keeps waiting and can be verified again later.
+        } catch (verifyErr: any) {
+          console.warn(`[Payment] Deposit verification failed for ${booking.referenceCode}:`, verifyErr?.message || verifyErr);
+        }
+      }
+    }
+
+    const ticket = await Ticket.findOne({ booking: booking._id });
+
+    return sendSuccess(res, { booking, ticket });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function confirmBooking(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id);
+    
+    if (!booking) return sendError(res, 'Booking not found', 404);
+    if (booking.status !== 'pending') return sendError(res, 'Booking is not in pending status');
+
+    booking.status = 'confirmed';
+    booking.confirmedBy = req.user!.userId as any;
+    booking.confirmedAt = new Date();
+    await booking.save();
+
+    // Free ticket reward system — 1 free ticket per N paid bookings
+    if (booking.user && !booking.freeTicketUsed) {
+      const user = await User.findById(booking.user);
+      if (user) {
+        const enabledSetting = await SystemSetting.findOne({ key: 'free_ticket_enabled' });
+        const thresholdSetting = await SystemSetting.findOne({ key: 'free_ticket_threshold' });
+        const enabled = enabledSetting ? enabledSetting.value !== false : true;
+        const threshold = (thresholdSetting?.value as number) || 20;
+
+        if (enabled) {
+          user.bookingCount = (user.bookingCount || 0) + 1;
+          if (user.bookingCount >= threshold) {
+            user.freeTickets = (user.freeTickets || 0) + 1;
+            user.bookingCount = 0;
+          }
+        }
+        await user.save();
+      }
+    }
+
+    emitToAgency(booking.agency.toString(), 'booking_confirmed', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'confirmed',
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'booking_confirmed',
+        title: 'Booking Confirmed',
+        message: `Your booking ${booking.referenceCode} has been confirmed.`,
+      });
+    }
+
+    return sendSuccess(res, { booking }, 'Booking confirmed');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function issueBooking(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id);
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+    if (booking.status !== 'confirmed') return sendError(res, 'Booking is not in confirmed status');
+
+    booking.status = 'issued';
+    booking.issuedBy = req.user!.userId as any;
+    booking.issuedAt = new Date();
+    await booking.save();
+
+    emitToAgency(booking.agency.toString(), 'booking_issued', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'issued',
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'booking_issued',
+        title: 'Ticket Issued',
+        message: `Your ticket ${booking.referenceCode} has been issued.`,
+      });
+    }
+
+    return sendSuccess(res, { booking }, 'Ticket issued');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function rejectBooking(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    const booking = await Booking.findById(id);
+    if (!booking) return sendError(res, 'Booking not found', 404);
+    if (booking.status !== 'pending') return sendError(res, 'Booking is not in pending status');
+    if (!reason) return sendError(res, 'Rejection reason is required');
+
+    booking.status = 'rejected';
+    booking.rejectionReason = reason;
+    booking.rejectedBy = req.user!.userId as any;
+    booking.rejectedAt = new Date();
+    await booking.save();
+
+    if (!booking.freeTicketUsed) {
+      booking.paymentStatus = 'refunded';
+      await booking.save();
+    }
+
+    emitToAgency(booking.agency.toString(), 'booking_rejected', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+      reason,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'rejected',
+        reason,
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'booking_rejected',
+        title: 'Booking Rejected',
+        message: `Your booking ${booking.referenceCode} has been rejected. Reason: ${reason}`,
+      });
+    }
+
+    return sendSuccess(res, { booking }, 'Booking rejected');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function uploadTicket(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    if (!req.file) return sendError(res, 'Ticket image is required');
+
+    const booking = await Booking.findById(id);
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    const imagePath = path.resolve(env.uploadDir, 'tickets', req.file.filename);
+    const imageUrl = await uploadImage(imagePath);
+
+    const ticketData = await generateSecureTicket(
+      imagePath,
+      booking.referenceCode,
+      booking._id.toString(),
+      booking.seatNumbers
+    );
+
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    let ticket = await Ticket.findOne({ booking: booking._id });
+    if (ticket) {
+      ticket.imageUrl = imageUrl;
+      ticket.watermarkUrl = ticketData.watermarkPath.startsWith('http') ? ticketData.watermarkPath : `${baseUrl}${ticketData.watermarkPath}`;
+      ticket.qrCode = ticketData.qrDataUrl;
+      ticket.hash = ticketData.hash;
+      await ticket.save();
+    } else {
+      ticket = await Ticket.create({
+        booking: booking._id,
+        imageUrl,
+        watermarkUrl: ticketData.watermarkPath.startsWith('http') ? ticketData.watermarkPath : `${baseUrl}${ticketData.watermarkPath}`,
+        qrCode: ticketData.qrDataUrl,
+        hash: ticketData.hash,
+      });
+    }
+
+    booking.ticketImage = ticketData.watermarkPath.startsWith('http') ? ticketData.watermarkPath : `${baseUrl}${ticketData.watermarkPath}`;
+    booking.ticketHash = ticketData.hash;
+    await booking.save();
+
+    emitToAgency(booking.agency.toString(), 'ticket_uploaded', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'ticket_uploaded', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        ticketImage: booking.ticketImage,
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'ticket_uploaded',
+        title: 'Ticket Ready',
+        message: `Your ticket for booking ${booking.referenceCode} is now available.`,
+      });
+    }
+
+    return sendSuccess(res, { ticket }, 'Ticket uploaded successfully');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function viewTicket(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id)
+      .populate('agency', 'name logo')
+      .populate('route', 'origin destination price estimatedDuration');
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    // Verify ownership
+    if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
+      const isOwner = booking.user?.toString() === req.user.userId;
+      const isGuestMatch = booking.isGuest && booking.guestPhone && booking.guestPhone === req.user.email;
+      if (!isOwner && !isGuestMatch) {
+        return sendError(res, 'Access denied', 403);
+      }
+    }
+
+    // Never mint a ticket for a booking whose payment was not confirmed. This
+    // endpoint used to generate a ticket on-the-fly with no payment check,
+    // which minted tickets for failed/processing payments.
+    if (booking.paymentStatus !== 'paid') {
+      return sendError(res, 'Ticket is not available yet — payment has not been confirmed.', 402);
+    }
+
+    // Get or generate ticket
+    let existingTicket = await Ticket.findOne({ booking: booking._id });
+
+    if (!existingTicket || !existingTicket.imageUrl) {
+      // Generate ticket on-the-fly if not exists
+      try {
+        // Fetch user profile for ticket data
+        let ticketPassengerName = booking.passengerDetails?.[0]?.name;
+        let ticketPassengerPhone = booking.passengerDetails?.[0]?.phone;
+        if (booking.user) {
+          const u = await User.findById(booking.user).select('name phone');
+          if (u) {
+            ticketPassengerName = ticketPassengerName || u.name;
+            ticketPassengerPhone = ticketPassengerPhone || u.phone;
+          }
+        }
+
+        const ticketData = await generateTicketImage({
+          referenceCode: booking.referenceCode,
+          origin: booking.origin,
+          destination: booking.destination,
+          pickupPoint: booking.pickupPoint,
+          travelDate: new Date(booking.travelDate).toISOString().split('T')[0],
+          travelTime: booking.travelTime,
+          seats: booking.seats,
+          seatNumbers: booking.seatNumbers,
+          totalAmount: booking.totalAmount,
+          passengerName: ticketPassengerName,
+          passengerPhone: ticketPassengerPhone,
+          agencyName: (booking.agency as any)?.name,
+          paymentRef: booking.paymentRef,
+          estimatedDuration: (booking.route as any)?.estimatedDuration,
+        });
+
+        const ticketFileName = `ticket-${booking.referenceCode}-${Date.now()}`;
+        const ticketImageUrl = await uploadBuffer(ticketData.buffer, ticketFileName);
+
+        if (existingTicket) {
+          existingTicket.imageUrl = ticketImageUrl;
+          existingTicket.watermarkUrl = ticketImageUrl;
+          existingTicket.hash = ticketData.hash;
+          await existingTicket.save();
+        } else {
+          existingTicket = await Ticket.create({
+            booking: booking._id,
+            imageUrl: ticketImageUrl,
+            watermarkUrl: ticketImageUrl,
+            qrCode: ticketData.hash,
+            hash: ticketData.hash,
+          });
+        }
+
+        await Booking.findByIdAndUpdate(booking._id, {
+          ticketImage: ticketImageUrl,
+          ticketHash: ticketData.hash,
+        });
+      } catch (genErr) {
+        console.error('Ticket generation failed:', genErr);
+        return sendError(res, 'Failed to generate ticket', 500);
+      }
+    }
+
+    // Track view
+    await Ticket.findByIdAndUpdate(existingTicket!._id, {
+      $inc: { viewCount: 1 },
+      lastViewedAt: new Date(),
+    });
+
+    return sendSuccess(res, {
+      ticket: {
+        imageUrl: existingTicket!.imageUrl,
+        hash: existingTicket!.hash,
+      },
+      booking: {
+        referenceCode: booking.referenceCode,
+        origin: booking.origin,
+        destination: booking.destination,
+        pickupPoint: booking.pickupPoint,
+        travelDate: booking.travelDate,
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+        seatNumbers: booking.seatNumbers,
+        totalAmount: booking.totalAmount,
+        passengerDetails: booking.passengerDetails,
+        status: booking.status,
+        paymentStatus: booking.paymentStatus,
+        agency: booking.agency,
+      },
+    });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function verifyTicket(req: AuthRequest, res: Response) {
+  try {
+    const { referenceCode } = req.params;
+    const booking = await Booking.findOne({ referenceCode });
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    const ticket = await Ticket.findOne({ booking: booking._id });
+    if (!ticket) return sendError(res, 'Ticket not found', 404);
+
+    return sendSuccess(res, {
+      valid: true,
+      booking: {
+        referenceCode: booking.referenceCode,
+        status: booking.status,
+        origin: booking.origin,
+        destination: booking.destination,
+        travelDate: booking.travelDate,
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+        passengerDetails: booking.passengerDetails,
+      },
+      ticket: {
+        imageUrl: ticket.watermarkUrl,
+        viewCount: ticket.viewCount,
+        hash: ticket.hash,
+      },
+    });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getPickupAgentBookings(req: AuthRequest, res: Response) {
+  try {
+    if (!req.user?.agency) return sendError(res, 'No agency assigned', 400);
+
+    const { route } = req.query;
+    const filter: any = { 
+      agency: req.user.agency,
+      status: 'confirmed',
+    };
+
+    const now = new Date();
+    const todayStart = new Date(now);
+    todayStart.setHours(0, 0, 0, 0);
+    const todayEnd = new Date(todayStart);
+    todayEnd.setDate(todayEnd.getDate() + 1);
+    filter.travelDate = { $gte: todayStart, $lt: todayEnd };
+
+    if (route) {
+      const safeRoute = (route as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      filter.$or = [
+        { origin: new RegExp(safeRoute, 'i') },
+        { destination: new RegExp(safeRoute, 'i') },
+      ];
+    }
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 50));
+    const skip = (page - 1) * limit;
+
+    const total = await Booking.countDocuments(filter);
+    const bookings = await Booking.find(filter)
+      .populate('user', 'name email phone')
+      .populate('agency', 'name')
+      .sort({ travelDate: 1 })
+      .skip(skip)
+      .limit(limit);
+
+    return sendSuccess(res, { bookings, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getAgentBookings(req: AuthRequest, res: Response) {
+  try {
+    const agent = await User.findById(req.user!.userId).select('assignedRoutes agency');
+    if (!agent) return sendError(res, 'Agent not found', 404);
+
+    const routeIds = (agent.assignedRoutes || []).filter(Boolean);
+    const filter: any = { route: { $in: routeIds } };
+
+    if (req.query.status) filter.status = req.query.status;
+
+    if (req.query.startDate && req.query.endDate) {
+      filter.travelDate = {
+        $gte: new Date(req.query.startDate as string),
+        $lte: new Date(req.query.endDate as string),
+      };
+    } else if (req.query.travelDate) {
+      const d = new Date(req.query.travelDate as string);
+      const next = new Date(d);
+      next.setDate(next.getDate() + 1);
+      filter.travelDate = { $gte: d, $lt: next };
+    }
+
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const tomorrow = new Date(today);
+    tomorrow.setDate(tomorrow.getDate() + 1);
+
+    if (req.query.today === 'true') {
+      filter.travelDate = { $gte: today, $lt: tomorrow };
+    }
+
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const skip = (page - 1) * limit;
+
+    const total = await Booking.countDocuments(filter);
+    const bookings = await Booking.find(filter)
+      .populate('user', 'name email phone')
+      .populate('route', 'origin destination price via')
+      .populate('agency', 'name')
+      .populate('confirmedBy', 'name username')
+      .populate('rejectedBy', 'name username')
+      .populate('handledBy', 'name username')
+      .sort({ createdAt: -1 })
+      .skip(skip)
+      .limit(limit);
+
+    return sendSuccess(res, { bookings, total, page, limit, pages: Math.ceil(total / limit) });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function cancelBooking(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id);
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (req.user?.role === 'regular_user') {
+      if (booking.user?.toString() !== req.user.userId) {
+        return sendError(res, 'Access denied', 403);
+      }
+    }
+
+    const now = new Date();
+    const travelDate = new Date(booking.travelDate);
+    const hoursUntilTravel = (travelDate.getTime() - now.getTime()) / (1000 * 60 * 60);
+
+    if (hoursUntilTravel <= 0) {
+      return sendError(res, 'Cannot cancel. The bus has already departed. The fare is forfeited.');
+    }
+
+    if (hoursUntilTravel < 24) {
+      return sendError(res, 'Cancellation must be made at least 24 hours before departure.');
+    }
+
+    booking.status = 'cancelled';
+    booking.paymentStatus = 'refunded';
+    await booking.save();
+
+    emitToAgency(booking.agency.toString(), 'booking_cancelled', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'cancelled',
+      });
+    }
+
+    // Notify user
+    if (booking.user) {
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'booking_rejected',
+        title: 'Booking Cancelled',
+        message: `Your booking ${booking.referenceCode} has been cancelled.`,
+      });
+    }
+
+    // Notify agency admin
+    try {
+      const agencyAdmin = await User.findOne({ agency: booking.agency, role: 'agency_admin' });
+      if (agencyAdmin) {
+        await Notification.create({
+          user: agencyAdmin._id,
+          booking: booking._id,
+          type: 'booking_rejected',
+          title: 'Booking Cancelled',
+          message: `Booking ${booking.referenceCode} has been cancelled. Route: ${booking.origin} → ${booking.destination}.`,
+        });
+      }
+    } catch (notifErr) {
+      console.warn('Agency admin cancel notification failed:', notifErr);
+    }
+
+    // Notify system admin
+    try {
+      const systemAdmins = await User.find({ role: 'system_admin' }).select('_id');
+      for (const admin of systemAdmins) {
+        await Notification.create({
+          user: admin._id,
+          booking: booking._id,
+          type: 'booking_rejected',
+          title: 'Booking Cancelled',
+          message: `Booking ${booking.referenceCode} cancelled. Route: ${booking.origin} → ${booking.destination}.`,
+        });
+      }
+    } catch (notifErr) {
+      console.warn('System admin cancel notification failed:', notifErr);
+    }
+
+    return sendSuccess(res, { booking }, 'Booking cancelled successfully');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Abandon a booking while its payment is still "processing" (shown on the
+ * payment-waiting overlay). Unlike cancelBooking this has no 24h lead-time
+ * rule and never marks anything "refunded" — nothing was paid yet. The booking
+ * is cancelled and its seats are released (taken-seats only counts
+ * confirmed/pending bookings).
+ */
+export async function abandonBooking(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id);
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
+      if (booking.user?.toString() !== req.user.userId) {
+        return sendError(res, 'Access denied', 403);
+      }
+    }
+
+    if (booking.paymentStatus !== 'processing') {
+      return sendError(res, 'This booking can only be cancelled while the payment is still processing.', 400);
+    }
+
+    booking.status = 'cancelled';
+    booking.paymentStatus = 'failed';
+    booking.payoutStatus = 'failed';
+    await booking.save();
+
+    emitToAgency(booking.agency.toString(), 'booking_cancelled', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'cancelled',
+      });
+    }
+
+    return sendSuccess(res, { booking }, 'Payment cancelled');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getTakenSeats(req: AuthRequest, res: Response) {
+  try {
+    const { agencyId, travelDate, travelTime, routeId } = req.query;
+    if (!agencyId || !travelDate || !travelTime) {
+      return sendError(res, 'agencyId, travelDate and travelTime are required');
+    }
+    const dateStart = new Date(travelDate as string);
+    dateStart.setHours(0, 0, 0, 0);
+    const dateEnd = new Date(dateStart);
+    dateEnd.setDate(dateEnd.getDate() + 1);
+
+    const bookings = await Booking.find({
+      agency: agencyId,
+      travelDate: { $gte: dateStart, $lt: dateEnd },
+      travelTime: travelTime as string,
+      ...(routeId ? { route: routeId } : {}),
+      status: { $in: ['confirmed', 'pending'] },
+      seatNumbers: { $exists: true, $not: { $size: 0 } },
+    });
+
+    const takenSeats = bookings.reduce((acc: string[], b) => {
+      acc.push(...(b.seatNumbers || []));
+      return acc;
+    }, []);
+
+    return sendSuccess(res, { takenSeats });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getBookingsByAgency(_req: AuthRequest, res: Response) {
+  try {
+    const data = await Booking.aggregate([
+      { $group: { _id: '$agency', count: { $sum: 1 } } },
+      { $lookup: { from: 'agencies', localField: '_id', foreignField: '_id', as: 'agency' } },
+      { $unwind: { path: '$agency', preserveNullAndEmptyArrays: true } },
+      { $project: { agencyId: '$_id', agencyName: '$agency.name', count: 1, _id: 0 } },
+      { $sort: { count: -1 } },
+    ]);
+    return sendSuccess(res, { bookingsByAgency: data });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}

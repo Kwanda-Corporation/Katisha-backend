@@ -1,0 +1,9 @@
+node_modules/
+dist/
+uploads/tickets/*
+!uploads/tickets/.gitkeep
+.env
+.env.development
+.env.production
+*.log
+logs/

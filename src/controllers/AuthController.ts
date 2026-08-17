@@ -1,0 +1,485 @@
+import { Request, Response } from 'express';
+import bcrypt from 'bcryptjs';
+import crypto from 'crypto';
+import { OAuth2Client } from 'google-auth-library';
+import User from '../models/User';
+import Agency from '../models/Agency';
+import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
+import { sendSuccess, sendError } from '../utils/response';
+import { AuthRequest } from '../middlewares/auth';
+import { sendEmail, buildSetupEmail, buildResetEmail } from '../services/EmailService';
+import { env } from '../config/env';
+
+export async function register(req: Request, res: Response) {
+  try {
+    const { username: inputUsername, password, name, phone, language } = req.body;
+    const username = inputUsername || phone.replace(/\D/g, '');
+
+    if (!password || !name || !phone) {
+      return sendError(res, 'Password, name, and phone are required');
+    }
+
+    const existing = await User.findOne({
+      $or: [
+        { username: username.toLowerCase() },
+        { phone },
+      ],
+    });
+    if (existing) {
+      return sendError(res, 'Username or phone already registered');
+    }
+
+    const hashedPassword = await bcrypt.hash(password, 12);
+
+    const user = await User.create({
+      username: username.toLowerCase(),
+      password: hashedPassword,
+      name,
+      phone,
+      role: 'user',
+      language: language || 'en',
+    });
+
+    const payload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(payload);
+    const refreshToken = generateRefreshToken(payload);
+
+    user.refreshToken = refreshToken;
+    await user.save();
+
+    return sendSuccess(res, {
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      accessToken,
+      refreshToken,
+    }, 'Account created successfully', 201);
+  } catch (error: any) {
+    return sendError(res, error.message || 'Registration failed', 500);
+  }
+}
+
+export async function googleAuth(req: Request, res: Response) {
+  try {
+    const { credential } = req.body;
+    if (!credential) return sendError(res, 'Google credential is required');
+
+    if (!env.googleClientId) return sendError(res, 'Google Sign-In is not configured on the server', 500);
+
+    const client = new OAuth2Client(env.googleClientId);
+    const ticket = await client.verifyIdToken({
+      idToken: credential,
+      audience: env.googleClientId,
+    });
+
+    const payload = ticket.getPayload();
+    if (!payload || !payload.email) return sendError(res, 'Invalid Google token');
+
+    const { email, name, picture, sub: googleId } = payload;
+
+    let user = await User.findOne({ email: email.toLowerCase() });
+
+    if (!user) {
+      const randomPassword = await bcrypt.hash(crypto.randomBytes(32).toString('hex'), 12);
+      const baseUsername = email.split('@')[0].toLowerCase().replace(/[^a-z0-9]/g, '');
+      let username = baseUsername;
+      let counter = 1;
+      while (await User.findOne({ username })) {
+        username = `${baseUsername}${counter}`;
+        counter++;
+      }
+
+      user = await User.create({
+        email: email.toLowerCase(),
+        username,
+        password: randomPassword,
+        name: name || email.split('@')[0],
+        phone: '',
+        role: 'user',
+        isActive: true,
+        language: 'en',
+      });
+    }
+
+    const tokenPayload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(tokenPayload);
+    const refreshTokenVal = generateRefreshToken(tokenPayload);
+
+    user.refreshToken = refreshTokenVal;
+    await user.save();
+
+    let agency = null;
+    if (user.agency) {
+      agency = await Agency.findById(user.agency).select('name email phone');
+    }
+
+    return sendSuccess(res, {
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      accessToken,
+      refreshToken: refreshTokenVal,
+      needsProfile: !user.phone,
+    }, 'Google sign-in successful');
+  } catch (error: any) {
+    return sendError(res, error.message || 'Google authentication failed', 500);
+  }
+}
+
+export async function completeProfile(req: AuthRequest, res: Response) {
+  try {
+    const { phone } = req.body;
+    if (!phone) return sendError(res, 'Phone number is required');
+
+    const normalizedPhone = phone.replace(/^0+/, '').replace(/\D/g, '');
+    if (normalizedPhone.length < 9) return sendError(res, 'Invalid phone number');
+
+    const user = await User.findById(req.user?.userId);
+    if (!user) return sendError(res, 'User not found', 404);
+
+    const existingPhone = await User.findOne({ phone: user.phone ? user.phone : normalizedPhone, _id: { $ne: user._id } });
+    if (existingPhone && existingPhone.phone === normalizedPhone) {
+      return sendError(res, 'This phone number is already registered');
+    }
+
+    user.phone = normalizedPhone;
+    user.role = 'user';
+    await user.save();
+
+    const tokenPayload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(tokenPayload);
+    const refreshTokenVal = generateRefreshToken(tokenPayload);
+    user.refreshToken = refreshTokenVal;
+    await user.save();
+
+    let agency = null;
+    if (user.agency) {
+      agency = await Agency.findById(user.agency).select('name email phone');
+    }
+
+    return sendSuccess(res, {
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      accessToken,
+      refreshToken: refreshTokenVal,
+    }, 'Profile completed successfully');
+  } catch (error: any) {
+    return sendError(res, error.message || 'Failed to complete profile', 500);
+  }
+}
+
+export async function createUserWithInvite(req: AuthRequest, res: Response) {
+  try {
+    const { name, email, phone, role, agencyId } = req.body;
+
+    if (!name || !email || !role) {
+      return sendError(res, 'Name, email, and role are required');
+    }
+
+    if (!['agency_admin', 'agent', 'pickup_agent'].includes(role)) {
+      return sendError(res, 'Role must be agency_admin, agent, or pickup_agent');
+    }
+
+    const existing = await User.findOne({ email: email.toLowerCase() });
+    if (existing) {
+      return sendError(res, 'A user with this email already exists');
+    }
+
+    const setupToken = crypto.randomBytes(32).toString('hex');
+    const setupTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
+
+    const tempUsername = `pending_${crypto.randomBytes(4).toString('hex')}`;
+    const tempPassword = await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 12);
+
+    let agency: string | undefined;
+    if (role === 'agent') {
+      // Platform agents are agency-less; system admin assigns them routes instead.
+      agency = undefined;
+    } else if (role === 'agency_admin') {
+      agency = agencyId || req.user?.agency;
+    } else if (role === 'pickup_agent') {
+      agency = agencyId || req.user?.agency;
+    }
+
+    const user = await User.create({
+      name,
+      email: email.toLowerCase(),
+      phone: phone || '',
+      username: tempUsername,
+      password: tempPassword,
+      role,
+      isActive: false,
+      setupToken,
+      setupTokenExpires,
+      agency,
+    });
+
+    const setupUrl = `${env.frontendUrl}/set-password?token=${setupToken}`;
+
+    await sendEmail(email, 'Set up your Katisha account', buildSetupEmail(name, setupUrl));
+
+    return sendSuccess(res, {
+      user: { id: user._id, name: user.name, email: user.email, role: user.role },
+      setupUrl,
+      setupToken,
+    }, 'User created. Invitation will be sent to their email.', 201);
+  } catch (error: any) {
+    return sendError(res, error.message || 'Failed to create user', 500);
+  }
+}
+
+export async function verifySetupToken(req: Request, res: Response) {
+  try {
+    const { token } = req.query;
+    if (!token) return sendError(res, 'Token is required');
+
+    const user = await User.findOne({
+      setupToken: token as string,
+      setupTokenExpires: { $gt: new Date() },
+    });
+
+    if (!user) return sendError(res, 'Invalid or expired setup token');
+
+    return sendSuccess(res, {
+      valid: true,
+      name: user.name,
+      email: user.email,
+    }, 'Token is valid');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function setupAccount(req: Request, res: Response) {
+  try {
+    const { token, username, phone, password } = req.body;
+
+    if (!token || !username || !password) {
+      return sendError(res, 'Token, username, and password are required');
+    }
+
+    const user = await User.findOne({
+      setupToken: token,
+      setupTokenExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return sendError(res, 'Invalid or expired setup token');
+    }
+
+    const existing = await User.findOne({ username: username.toLowerCase() });
+    if (existing && existing._id.toString() !== user._id.toString()) {
+      return sendError(res, 'Username already taken');
+    }
+
+    user.username = username.toLowerCase();
+    user.password = await bcrypt.hash(password, 12);
+    if (phone) user.phone = phone;
+    user.isActive = true;
+    user.setupToken = undefined;
+    user.setupTokenExpires = undefined;
+    await user.save();
+
+    const payload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(payload);
+    const refreshTokenVal = generateRefreshToken(payload);
+
+    user.refreshToken = refreshTokenVal;
+    await user.save();
+
+    return sendSuccess(res, {
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      accessToken,
+      refreshToken: refreshTokenVal,
+    }, 'Account setup complete', 201);
+  } catch (error: any) {
+    return sendError(res, error.message || 'Account setup failed', 500);
+  }
+}
+
+export async function login(req: Request, res: Response) {
+  try {
+    const { identifier, password } = req.body;
+
+    if (!identifier || !password) {
+      return sendError(res, 'Phone and password are required');
+    }
+
+    const user = await User.findOne({
+      phone: identifier,
+      isActive: true,
+    });
+    if (!user) {
+      return sendError(res, 'Invalid credentials');
+    }
+
+    const isMatch = await bcrypt.compare(password, user.password);
+    if (!isMatch) {
+      return sendError(res, 'Invalid credentials');
+    }
+
+    const payload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(payload);
+    const refreshTokenVal = generateRefreshToken(payload);
+
+    user.refreshToken = refreshTokenVal;
+    await user.save();
+
+    let agency = null;
+    if (user.agency) {
+      agency = await Agency.findById(user.agency).select('name email phone');
+    }
+
+    return sendSuccess(res, {
+      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      accessToken,
+      refreshToken: refreshTokenVal,
+    }, 'Login successful');
+  } catch (error: any) {
+    return sendError(res, error.message || 'Login failed', 500);
+  }
+}
+
+export async function refreshToken(req: Request, res: Response) {
+  try {
+    const { refreshToken: token } = req.body;
+    if (!token) {
+      return sendError(res, 'Refresh token is required');
+    }
+
+    const decoded = verifyRefreshToken(token);
+    const user = await User.findById(decoded.userId);
+    if (!user || user.refreshToken !== token) {
+      return sendError(res, 'Invalid refresh token', 401);
+    }
+
+    const payload = { userId: user._id.toString(), role: user.role, email: user.email };
+    const newAccessToken = generateAccessToken(payload);
+    const newRefreshToken = generateRefreshToken(payload);
+
+    user.refreshToken = newRefreshToken;
+    await user.save();
+
+    return sendSuccess(res, { accessToken: newAccessToken, refreshToken: newRefreshToken });
+  } catch (error: any) {
+    return sendError(res, 'Invalid refresh token', 401);
+  }
+}
+
+export async function getProfile(req: AuthRequest, res: Response) {
+  try {
+    const user = await User.findById(req.user?.userId).select('-password -refreshToken -resetPasswordToken -resetPasswordExpires');
+    if (!user) {
+      return sendError(res, 'User not found', 404);
+    }
+    return sendSuccess(res, { user });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function getRewards(req: AuthRequest, res: Response) {
+  try {
+    const user = await User.findById(req.user?.userId).select('loyaltyPoints freeTickets bookingCount');
+    if (!user) return sendError(res, 'User not found', 404);
+    return sendSuccess(res, { loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function updateProfile(req: AuthRequest, res: Response) {
+  try {
+    const { name, email, phone, language } = req.body;
+    const updateData: any = {};
+    if (name !== undefined) updateData.name = name;
+    if (email !== undefined) {
+      const existing = await User.findOne({ email: email.toLowerCase(), _id: { $ne: req.user?.userId } });
+      if (existing) return sendError(res, 'Email already in use');
+      updateData.email = email.toLowerCase();
+    }
+    if (phone !== undefined) updateData.phone = phone;
+    if (language !== undefined) updateData.language = language;
+
+    if (Object.keys(updateData).length === 0) return sendError(res, 'No fields to update');
+
+    const user = await User.findByIdAndUpdate(req.user?.userId, updateData, { new: true }).select('-password -refreshToken');
+    if (!user) {
+      return sendError(res, 'User not found', 404);
+    }
+    return sendSuccess(res, { user }, 'Profile updated');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function forgotPassword(req: Request, res: Response) {
+  try {
+    const { email } = req.body;
+    if (!email) {
+      return sendError(res, 'Email is required');
+    }
+
+    const user = await User.findOne({ email: email.toLowerCase() });
+    if (!user) {
+      return sendSuccess(res, null, 'If the email exists, a reset code has been sent');
+    }
+
+    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    user.resetPasswordToken = resetCode;
+    user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
+    await user.save();
+
+    await sendEmail(email, 'Your Katisha password reset code', buildResetEmail(user.name, resetCode));
+
+    return sendSuccess(res, { email }, 'If the email exists, a reset code has been sent');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function verifyCode(req: Request, res: Response) {
+  try {
+    const { email, code } = req.body;
+    if (!email || !code) {
+      return sendError(res, 'Email and code are required');
+    }
+
+    const user = await User.findOne({
+      email: email.toLowerCase(),
+      resetPasswordToken: code,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return sendError(res, 'Invalid or expired reset code');
+    }
+
+    return sendSuccess(res, { resetToken: code, email: user.email }, 'Code verified');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function resetPassword(req: Request, res: Response) {
+  try {
+    const { email, code, password } = req.body;
+    if (!email || !code || !password) {
+      return sendError(res, 'Email, code, and new password are required');
+    }
+
+    const user = await User.findOne({
+      email: email.toLowerCase(),
+      resetPasswordToken: code,
+      resetPasswordExpires: { $gt: new Date() },
+    });
+
+    if (!user) {
+      return sendError(res, 'Invalid or expired reset code');
+    }
+
+    user.password = await bcrypt.hash(password, 12);
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
+    await user.save();
+
+    return sendSuccess(res, null, 'Password reset successful');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}

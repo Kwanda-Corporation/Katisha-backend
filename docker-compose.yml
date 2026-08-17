@@ -1,0 +1,50 @@
+# Local development stack.
+# Start with:  docker compose up --build
+# The API is exposed on http://localhost:5001, Mongo on localhost:27017.
+name: katisha
+
+services:
+  api:
+    build: .
+    image: katisha-server:local
+    container_name: katisha-api
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    env_file:
+      - .env.development
+    environment:
+      NODE_ENV: development
+      # Reach Mongo by service name, not localhost, from inside the network.
+      MONGODB_URI: mongodb://mongodb:27017/vuduka
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:5173}
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:5173}
+    volumes:
+      - uploads:/app/uploads
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+  mongodb:
+    image: mongo:7
+    container_name: katisha-mongodb
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+volumes:
+  mongo-data:
+  uploads:

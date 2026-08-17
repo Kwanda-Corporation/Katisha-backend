@@ -1,0 +1,60 @@
+import { Server as HttpServer } from 'http';
+import { Server, Socket } from 'socket.io';
+import { verifyAccessToken } from '../utils/jwt';
+
+let io: Server | null = null;
+
+export function initSocket(httpServer: HttpServer) {
+  io = new Server(httpServer, {
+    cors: {
+      origin: '*',
+      methods: ['GET', 'POST'],
+    },
+  });
+
+  io.use((socket, next) => {
+    const token = socket.handshake.auth?.token || socket.handshake.query?.token;
+    if (!token) return next(new Error('Authentication required'));
+    try {
+      const decoded = verifyAccessToken(token as string);
+      (socket as any).user = decoded;
+      next();
+    } catch {
+      next(new Error('Invalid token'));
+    }
+  });
+
+  io.on('connection', (socket: Socket) => {
+    const user = (socket as any).user;
+    console.log(`[Socket] ${user.role} connected: ${user.userId}`);
+
+    if (user.agency) {
+      socket.join(`agency:${user.agency}`);
+    }
+    socket.join(`user:${user.userId}`);
+
+    socket.on('disconnect', () => {
+      console.log(`[Socket] ${user.role} disconnected: ${user.userId}`);
+    });
+  });
+
+  return io;
+}
+
+export function getIO(): Server {
+  if (!io) throw new Error('Socket.io not initialized');
+  return io;
+}
+
+export function closeSocket() {
+  if (io) io.close();
+  io = null;
+}
+
+export function emitToAgency(agencyId: string, event: string, data: any) {
+  if (io) io.to(`agency:${agencyId}`).emit(event, data);
+}
+
+export function emitToUser(userId: string, event: string, data: any) {
+  if (io) io.to(`user:${userId}`).emit(event, data);
+}

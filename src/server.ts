@@ -1,0 +1,105 @@
+import express from 'express';
+import { createServer } from 'http';
+import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
+import path from 'path';
+import mongoose from 'mongoose';
+import { env } from './config/env';
+import { connectDatabase } from './config/database';
+import routes from './routes';
+import { initSocket, closeSocket } from './services/SocketService';
+import { initCloudinary } from './services/CloudinaryService';
+import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
+import { startPayoutScheduler, stopPayoutScheduler } from './services/PayoutService';
+import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
+import pawaPayRoutes from './routes/pawapay.routes';
+
+
+const app = express();
+const httpServer = createServer(app);
+
+app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(cors({
+  origin: (origin, callback) => {
+    const allowed = env.corsOrigin.split(',');
+    if (!origin) return callback(null, true);
+    for (const a of allowed) {
+      if (origin === a) return callback(null, true);
+      if (a.endsWith('/*') && origin.startsWith(a.slice(0, -1))) return callback(null, true);
+    }
+    if (/^https?:\/\/localhost(:\d+)?$/.test(origin)) return callback(null, true);
+    callback(new Error('Not allowed by CORS'));
+  },
+  credentials: true,
+}));
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true }));
+
+app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
+
+// pawaPay webhook must NOT be rate-limited or behind authentication, and must
+// stay reachable even if the /api limiter is saturated.
+app.use(pawaPayRoutes);
+
+const limiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 300,
+  message: { error: 'Too many requests, please try again later' },
+});
+app.use('/api/', limiter);
+
+app.use('/api', routes);
+
+app.get('/health', (_req, res) => {
+  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+async function start() {
+  await connectDatabase();
+
+  initCloudinary();
+  initSocket(httpServer);
+
+  startTicketCleanup();
+  startPayoutScheduler();
+  startDepositVerifier();
+
+
+  httpServer.listen(env.port, () => {
+    console.log(`[Server] Katisha API running on port ${env.port} [${env.nodeEnv}]`);
+  });
+}
+
+start();
+
+let shuttingDown = false;
+async function shutdown(signal: string) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[Server] Received ${signal}, shutting down gracefully...`);
+  try {
+    stopTicketCleanup();
+    stopPayoutScheduler();
+    stopDepositVerifier();
+    closeSocket();
+    httpServer.close();
+    await mongoose.disconnect();
+    console.log('[Server] Shutdown complete');
+    process.exit(0);
+  } catch (err) {
+    console.error('[Server] Error during shutdown:', err);
+    process.exit(1);
+  }
+}
+
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[Server] Unhandled rejection:', reason);
+});
+process.on('uncaughtException', (err) => {
+  console.error('[Server] Uncaught exception:', err);
+});
+
+export default app;

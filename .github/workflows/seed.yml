@@ -1,0 +1,40 @@
+# Manual one-off job: runs the production seed inside the latest image on the
+# server. Intended for initial data seeding / re-seeding. Requires the same
+# SSH + GHCR secrets as deploy.yml.
+name: Seed database
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  seed:
+    runs-on: ubuntu-latest
+    env:
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH || '/opt/katisha' }}
+      SSH_PORT: ${{ secrets.SSH_PORT || '22' }}
+    steps:
+      - name: Run seed on the server
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ env.SSH_PORT }}
+          username: ${{ secrets.SSH_USERNAME }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          envs: GHCR_PAT,GHCR_USERNAME,DEPLOY_PATH
+          script: |
+            set -euo pipefail
+            cd "$DEPLOY_PATH"
+            IMAGE=ghcr.io/ally-keyz/katisha-server:latest
+            if [ -n "${GHCR_PAT:-}" ]; then
+              echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+            fi
+            docker pull "$IMAGE"
+            docker run --rm --env-file .env.production "$IMAGE" node dist/seeds/seed-production.js
+        env:
+          GHCR_PAT: ${{ secrets.GHCR_PAT }}
+          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          DEPLOY_PATH: ${{ env.DEPLOY_PATH }}

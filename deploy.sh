@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Runs on the VPS. Pulls the latest image from GHCR and recreates the stack.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+COMPOSE_FILE="docker-compose.prod.yml"
+
+echo ">>> Pulling latest image"
+docker compose -f "$COMPOSE_FILE" pull
+
+echo ">>> Recreating services"
+docker compose -f "$COMPOSE_FILE" up -d
+
+echo ">>> Waiting for API health"
+for i in $(seq 1 30); do
+  if docker compose -f "$COMPOSE_FILE" exec -T api wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
+    echo ">>> API is healthy"
+    docker compose -f "$COMPOSE_FILE" ps
+    docker image prune -f
+    echo ">>> Deploy finished"
+    exit 0
+  fi
+  sleep 2
+done
+
+echo ">>> API failed the health check — showing recent logs"
+docker compose -f "$COMPOSE_FILE" logs --tail=80 api
+exit 1
