@@ -7,6 +7,7 @@ import {
   getAgentBookings, getPickupAgentBookings,
   getTakenSeats, getBookingsByAgency,
   abandonBooking, getPaymentConfig,
+  getPendingMomoPayments, approveMomoPayment, rejectMomoPayment,
 } from '../controllers/BookingController';
 import { authenticate, authorize } from '../middlewares/auth';
 
@@ -31,6 +32,13 @@ router.get('/', authenticate, getUserBookings);
 router.get('/agency/all', authenticate, authorize('agency_admin', 'agent'), getAgencyBookings);
 router.get('/agent/today', authenticate, authorize('agent'), getAgentBookings);
 router.get('/pickup-agent/today', authenticate, authorize('pickup_agent'), getPickupAgentBookings);
+
+// MoMo merchant-code payment review (system admin only). Payments made via
+// the merchant code stay "processing" (pending) until reviewed here.
+router.get('/payments/momo/pending', authenticate, authorize('system_admin'), getPendingMomoPayments);
+router.patch('/:id/payment/approve', authenticate, authorize('system_admin'), approveMomoPayment);
+router.patch('/:id/payment/reject', authenticate, authorize('system_admin'), rejectMomoPayment);
+
 router.post('/:id/cancel', authenticate, cancelBooking);
 router.post('/:id/abandon', authenticate, abandonBooking);
 

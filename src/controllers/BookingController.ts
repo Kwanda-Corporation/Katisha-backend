@@ -1564,3 +1564,143 @@ export async function getPaymentConfig(_req: AuthRequest, res: Response) {
     return sendError(res, error.message, 500);
   }
 }
+
+// ── MoMo merchant-code payment review (system admin) ─────────────────────────
+// Payments made via the MoMo merchant code are NOT verified automatically —
+// they stay "pending" (paymentStatus: 'processing') until a system admin
+// manually approves or rejects them here.
+
+export async function getPendingMomoPayments(req: AuthRequest, res: Response) {
+  try {
+    const filter: any = { paymentChannel: 'momo_merchant', paymentStatus: 'processing' };
+    if (!req.query.includeCancelled) {
+      // Only live bookings by default — skip ones the customer already abandoned.
+      filter.status = { $nin: ['cancelled', 'rejected'] };
+    }
+
+    const bookings = await Booking.find(filter)
+      .populate('agency', 'name')
+      .populate('route', 'origin destination via')
+      .populate('user', 'name phone')
+      .sort({ createdAt: 1 })
+      .limit(100);
+
+    return sendSuccess(res, { bookings, total: bookings.length });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+async function notifyMomoDecision(booking: any, approved: boolean, reason?: string) {
+  if (!booking.user) return;
+  await Notification.create({
+    user: booking.user,
+    booking: booking._id,
+    type: approved ? 'booking_confirmed' : 'booking_rejected',
+    title: approved ? 'Payment Approved' : 'Payment Rejected',
+    message: approved
+      ? `Your MoMo payment for booking ${booking.referenceCode} was verified. Your ticket is now available.`
+      : `Your MoMo payment for booking ${booking.referenceCode} could not be verified.${reason ? ` Reason: ${reason}` : ''}`,
+  });
+}
+
+export async function approveMomoPayment(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id)
+      .populate('agency', 'name');
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (booking.paymentChannel !== 'momo_merchant') {
+      return sendError(res, 'Only MoMo merchant-code payments can be reviewed', 400);
+    }
+    if (booking.paymentStatus !== 'processing') {
+      return sendError(res, `This payment is not pending review (current status: ${booking.paymentStatus})`, 400);
+    }
+
+    booking.paymentStatus = 'paid';
+    booking.confirmedBy = req.user!.userId as any;
+    booking.confirmedAt = new Date();
+    booking.handledBy = req.user!.userId as any;
+    await booking.save();
+
+    // Mint the ticket now that the payment is confirmed.
+    let ticketError: string | null = null;
+    try {
+      const existingTicket = await Ticket.findOne({ booking: booking._id });
+      if (!existingTicket || !existingTicket.imageUrl) {
+        await issueTicketForBooking(booking, null);
+      }
+    } catch (err: any) {
+      console.error('Ticket generation failed after MoMo approval:', err?.message || err);
+      ticketError = 'Payment approved but ticket generation failed — it will be retried when the passenger opens the ticket.';
+    }
+
+    emitToAgency(booking.agency._id.toString(), 'booking_status', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+      status: booking.status,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'confirmed',
+      });
+    }
+
+    await notifyMomoDecision(booking, true).catch(() => {});
+
+    const updated = await Booking.findById(id).populate('agency', 'name');
+    return sendSuccess(res, { booking: updated }, ticketError || 'MoMo payment approved and ticket issued');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+export async function rejectMomoPayment(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const { reason } = req.body || {};
+    const booking = await Booking.findById(id)
+      .populate('agency', 'name');
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (booking.paymentChannel !== 'momo_merchant') {
+      return sendError(res, 'Only MoMo merchant-code payments can be reviewed', 400);
+    }
+    if (booking.paymentStatus !== 'processing') {
+      return sendError(res, `This payment is not pending review (current status: ${booking.paymentStatus})`, 400);
+    }
+
+    booking.paymentStatus = 'failed';
+    booking.status = 'cancelled';
+    booking.rejectionReason = reason || 'MoMo payment could not be verified';
+    booking.rejectedBy = req.user!.userId as any;
+    booking.rejectedAt = new Date();
+    booking.payoutStatus = 'failed';
+    await booking.save();
+
+    emitToAgency(booking.agency._id.toString(), 'booking_cancelled', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'cancelled',
+        reason: booking.rejectionReason,
+      });
+    }
+
+    await notifyMomoDecision(booking, false, booking.rejectionReason).catch(() => {});
+
+    const updated = await Booking.findById(id).populate('agency', 'name');
+    return sendSuccess(res, { booking: updated }, 'MoMo payment rejected and booking cancelled');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
