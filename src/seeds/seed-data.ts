@@ -24,7 +24,7 @@ export interface SeedStop {
 
 export interface SeedRoute {
   agencyName: string;
-  type: 'east_africa';
+  type: 'east_africa' | 'intercity';
   origin: string;
   destination: string;
   price: number;
@@ -63,7 +63,8 @@ export const SEED_SETTINGS: SeedSetting[] = [
   },
 ];
 
-// East African cross-border bus operators (Nyabugogo terminal, Kigali).
+// Bus operators on the platform: East African cross-border coaches and
+// domestic intercity operators (both depart from Nyabugogo terminal, Kigali).
 export const SEED_AGENCIES: SeedAgency[] = [
   {
     name: 'Volcano Express',
@@ -124,6 +125,48 @@ export const SEED_AGENCIES: SeedAgency[] = [
     accountNumber: '254737648411',
     accountType: 'mpesa',
     accountName: 'Mash East Africa Ltd',
+  },
+
+  // ── Domestic intercity operators (RURA-tariffed routes) ──
+  {
+    name: 'Horizon Express',
+    email: 'info@horizonexpress.rw',
+    phone: '+250788100013',
+    address: 'Nyabugogo Bus Terminal, Kigali',
+    provinces: ['Kigali', 'Southern', 'Northern'],
+    accountNumber: '250788000023',
+    accountType: 'mom',
+    accountName: 'Horizon Express Ltd',
+  },
+  {
+    name: 'Virunga Express',
+    email: 'info@virungaexpress.rw',
+    phone: '+250788100014',
+    address: 'Nyabugogo Bus Terminal, Kigali',
+    provinces: ['Kigali', 'Northern', 'Western'],
+    accountNumber: '250788000024',
+    accountType: 'mom',
+    accountName: 'Virunga Express Ltd',
+  },
+  {
+    name: 'Muhabura Express',
+    email: 'info@muhaburaexpress.rw',
+    phone: '+250788100015',
+    address: 'Nyabugogo Bus Terminal, Kigali',
+    provinces: ['Kigali', 'Northern', 'Western'],
+    accountNumber: '250788000025',
+    accountType: 'airtel',
+    accountName: 'Muhabura Express Ltd',
+  },
+  {
+    name: 'Omega Car',
+    email: 'info@omegacar.rw',
+    phone: '+250788100016',
+    address: 'Nyabugogo Bus Terminal, Kigali',
+    provinces: ['Kigali', 'Southern'],
+    accountNumber: '250788000026',
+    accountType: 'mom',
+    accountName: 'Omega Car Transport Ltd',
   },
 ];
 
@@ -338,6 +381,64 @@ const BASE_ROUTES: SeedRoute[] = [  // ═════════════�
   },
 ];
 
+// ── Domestic intercity routes (Kigali ↔ upcountry towns) ──
+// Fares are the official RURA 2026 intercity bus tariffs (April 2026 price
+// revision), extracted from the published tariff schedule.
+function IC(agencyName: string, destination: string, price: number, province: string, estimatedDuration: string): SeedRoute {
+  return {
+    agencyName,
+    type: 'intercity',
+    origin: 'Kigali',
+    destination,
+    price,
+    stops: [
+      { name: 'Kigali', order: 0, price: 0, country: 'Rwanda' },
+      { name: destination, order: 1, price, country: 'Rwanda' },
+    ],
+    provinces: ['Kigali', province],
+    countries: ['Rwanda'],
+    estimatedDuration,
+  };
+}
+
+const INTERCITY_ROUTES: SeedRoute[] = [
+  // RITCO Express — southern corridor + Musanze
+  IC('RITCO Express', 'Muhanga', 2040, 'Southern', '1h 15m'),
+  IC('RITCO Express', 'Ruhango', 2950, 'Southern', '1h 45m'),
+  IC('RITCO Express', 'Nyanza', 3664, 'Southern', '2h 10m'),
+  IC('RITCO Express', 'Huye', 5068, 'Southern', '2h 50m'),
+  IC('RITCO Express', 'Nyamagabe', 6653, 'Southern', '3h 30m'),
+  IC('RITCO Express', 'Musanze', 3821, 'Northern', '1h 55m'),
+
+  // Volcano Express — southern corridor + Rubavu/Rusizi
+  IC('Volcano Express', 'Muhanga', 2040, 'Southern', '1h 15m'),
+  IC('Volcano Express', 'Ruhango', 2950, 'Southern', '1h 45m'),
+  IC('Volcano Express', 'Nyanza', 3664, 'Southern', '2h 10m'),
+  IC('Volcano Express', 'Huye', 5068, 'Southern', '2h 50m'),
+  IC('Volcano Express', 'Nyamagabe', 6653, 'Southern', '3h 30m'),
+  IC('Volcano Express', 'Rubavu', 6554, 'Western', '3h 00m'),
+  IC('Volcano Express', 'Rusizi', 11445, 'Western', '5h 30m'),
+
+  // Horizon Express — southern corridor
+  IC('Horizon Express', 'Muhanga', 2040, 'Southern', '1h 15m'),
+  IC('Horizon Express', 'Ruhango', 2950, 'Southern', '1h 45m'),
+  IC('Horizon Express', 'Nyanza', 3664, 'Southern', '2h 10m'),
+  IC('Horizon Express', 'Huye', 5068, 'Southern', '2h 50m'),
+  IC('Horizon Express', 'Nyamagabe', 6653, 'Southern', '3h 30m'),
+
+  // Virunga Express — northern corridor + Rubavu
+  IC('Virunga Express', 'Musanze', 3821, 'Northern', '1h 55m'),
+  IC('Virunga Express', 'Gicumbi', 2297, 'Northern', '1h 20m'),
+  IC('Virunga Express', 'Rubavu', 6554, 'Western', '3h 00m'),
+
+  // Muhabura Express — Musanze + Rubavu
+  IC('Muhabura Express', 'Musanze', 3821, 'Northern', '1h 55m'),
+  IC('Muhabura Express', 'Rubavu', 6554, 'Western', '3h 00m'),
+
+  // Omega Car — Huye
+  IC('Omega Car', 'Huye', 5068, 'Southern', '2h 50m'),
+];
+
 // Real-world East African departure schedules (Kigali time). Where a specific
 // operator timetable is published it is used; otherwise the route falls back to
 // the typical departure window for that destination.
@@ -351,6 +452,16 @@ const SCHEDULE_BY_DESTINATION: Record<string, string[]> = {
   Bujumbura: ['07:00', '09:00', '11:00'],
   'Dar es Salaam': ['04:00'],
   Dodoma: ['04:00'],
+  // Domestic intercity fallbacks (frequent departures)
+  Muhanga: ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00'],
+  Ruhango: ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00'],
+  Nyanza: ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00'],
+  Huye: ['05:30', '07:00', '08:30', '10:00', '11:30', '13:00', '15:00', '17:00', '19:00'],
+  Nyamagabe: ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00'],
+  Musanze: ['06:00', '07:00', '08:00', '09:00', '10:30', '12:00', '13:30', '15:00', '16:30', '18:00', '19:30'],
+  Rubavu: ['05:30', '07:00', '08:30', '10:00', '11:30', '13:00', '14:30', '16:00', '17:30', '19:00'],
+  Rusizi: ['05:30', '07:00', '09:00', '11:00'],
+  Gicumbi: ['07:00', '09:00', '11:00', '14:00', '16:00', '18:00'],
 };
 
 // Published operator timetables (researched) override the destination default.
@@ -372,6 +483,31 @@ const OPERATOR_TIMES: Record<string, string[]> = {
   'Simba Coach|Mombasa': ['06:00', '10:00'],
   'Mash Poa|Nairobi': ['06:00', '10:00', '14:00'],
   'Mash Poa|Kampala': ['07:00', '09:00'],
+  // Domestic intercity timetables
+  'RITCO Express|Muhanga': ['06:00', '07:00', '08:00', '09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00'],
+  'RITCO Express|Ruhango': ['06:00', '07:30', '09:00', '10:30', '12:00', '13:30', '15:00', '16:30'],
+  'RITCO Express|Nyanza': ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00'],
+  'RITCO Express|Huye': ['05:30', '07:00', '08:30', '10:00', '11:30', '13:00', '15:00', '17:00'],
+  'RITCO Express|Nyamagabe': ['06:00', '08:00', '10:00', '12:00', '14:00'],
+  'RITCO Express|Musanze': ['06:00', '07:30', '09:00', '10:30', '12:00', '13:30', '15:00', '16:30', '18:00'],
+  'Volcano Express|Muhanga': ['06:30', '08:30', '10:30', '12:30', '14:30', '16:30'],
+  'Volcano Express|Ruhango': ['06:30', '08:30', '10:30', '12:30', '14:30'],
+  'Volcano Express|Nyanza': ['07:00', '09:00', '11:00', '13:00', '15:00'],
+  'Volcano Express|Huye': ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00'],
+  'Volcano Express|Nyamagabe': ['07:00', '09:00', '11:00', '14:00'],
+  'Volcano Express|Rubavu': ['06:00', '08:00', '10:00', '12:00', '14:00', '16:00', '18:00'],
+  'Volcano Express|Rusizi': ['05:30', '07:00', '09:00', '11:00'],
+  'Horizon Express|Muhanga': ['07:00', '09:00', '11:00', '14:00', '16:00'],
+  'Horizon Express|Ruhango': ['07:00', '09:00', '11:00', '14:00'],
+  'Horizon Express|Nyanza': ['07:30', '10:00', '13:00', '16:00'],
+  'Horizon Express|Huye': ['06:30', '09:00', '12:00', '15:00', '18:00'],
+  'Horizon Express|Nyamagabe': ['07:30', '10:00', '13:00'],
+  'Virunga Express|Musanze': ['06:30', '08:00', '09:30', '11:00', '13:00', '15:00', '17:00', '19:00'],
+  'Virunga Express|Gicumbi': ['07:00', '09:00', '11:00', '14:00', '16:00', '18:00'],
+  'Virunga Express|Rubavu': ['06:30', '09:00', '12:00', '15:00', '17:30'],
+  'Muhabura Express|Musanze': ['07:00', '09:00', '11:30', '14:00', '16:30'],
+  'Muhabura Express|Rubavu': ['07:00', '10:00', '13:00', '16:00'],
+  'Omega Car|Huye': ['07:00', '10:00', '13:00', '16:00'],
 };
 
 function routeDepartureTimes(route: { agencyName: string; destination: string }): string[] {
@@ -382,7 +518,7 @@ function routeDepartureTimes(route: { agencyName: string; destination: string })
   );
 }
 
-export const SEED_ROUTES: SeedRoute[] = BASE_ROUTES.map(r => ({
+export const SEED_ROUTES: SeedRoute[] = [...BASE_ROUTES, ...INTERCITY_ROUTES].map(r => ({
   ...r,
   departureTimes: routeDepartureTimes(r),
 }));

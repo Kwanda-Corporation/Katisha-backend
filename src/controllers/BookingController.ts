@@ -12,15 +12,16 @@ import DepartureBlock from '../models/DepartureBlock';
 import Notification from '../models/Notification';
 import SystemSetting from '../models/SystemSetting';
 import { sendSuccess, sendError } from '../utils/response';
-import { pricingBreakdown } from '../utils/serviceFee';
+import { pricingBreakdown, pawapayFee, systemFeeFor } from '../utils/serviceFee';
 import { AuthRequest } from '../middlewares/auth';
 import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
 import { paymentService } from '../services/PaymentService';
 
-import { getKigaliTomorrowStr } from '../utils/time';
+import { getKigaliDateStr, getKigaliTomorrowStr, intercityDateTimeError } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
+import { generateMerchantReceiptImage } from '../utils/merchantReceiptImage';
 import { emitToAgency, emitToUser } from '../services/SocketService';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
@@ -117,9 +118,12 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const {
       routeId, agencyId, journeyType, origin, pickupPoint, destination,
       travelDate, travelTime, seats, passengerDetails,
-      paymentMethod, phone,
+      paymentMethod, phone, paymentChannel: rawPaymentChannel,
       isBulkBooking, purpose, pickupDistrict, pickupDescription, contactPhone,
     } = req.body;
+
+    const paymentChannel: 'momo_merchant' | 'pawapay_online' =
+      rawPaymentChannel === 'momo_merchant' ? 'momo_merchant' : 'pawapay_online';
 
     if (!req.user) {
       return sendError(res, 'You must be logged in to create a booking', 401);
@@ -165,10 +169,17 @@ export async function createBooking(req: AuthRequest, res: Response) {
       return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
     }
 
-    // Travel date must be tomorrow or later (Kigali time).
-    const tomorrowStr = getKigaliTomorrowStr();
-    if (String(travelDate) < tomorrowStr) {
-      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    if (journeyType === 'intercity') {
+      if (String(travelDate) < getKigaliDateStr()) {
+        return sendError(res, 'Travel date cannot be in the past. Please choose a valid date.', 400);
+      }
+      const intercityError = intercityDateTimeError(travelDate, travelTime);
+      if (intercityError) return sendError(res, intercityError, 400);
+    } else {
+      const tomorrowStr = getKigaliTomorrowStr();
+      if (String(travelDate) < tomorrowStr) {
+        return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+      }
     }
 
     const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
@@ -178,7 +189,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const referenceCode = generateBookingRef();
 
     const breakdown = pricingBreakdown(effectivePrice, seats);
-    let systemFee = breakdown.bookingFee;
+    let systemFee = systemFeeFor(journeyType, effectivePrice, seats);
     let agencyAmount = totalAmount;
     let payAmount = totalAmount + systemFee;
 
@@ -191,6 +202,16 @@ export async function createBooking(req: AuthRequest, res: Response) {
         agencyAmount = totalAmount;
         payAmount = 0;
       }
+    }
+
+    // Calculate payment-channel-specific fees
+    let paymentFee = 0;
+    if (payAmount > 0) {
+      if (paymentChannel === 'pawapay_online') {
+        paymentFee = pawapayFee(payAmount, totalAmount, env.pawapayDepositFeeRate, env.pawapayPayoutFeeRate, env.pawapayPayoutFixed);
+        payAmount += paymentFee;
+      }
+      // merchant code: no additional payment fee
     }
 
     const payoutConfig = await getPayoutConfig();
@@ -230,6 +251,8 @@ export async function createBooking(req: AuthRequest, res: Response) {
       payoutStatus: 'pending',
       referenceCode,
       paymentMethod,
+      paymentChannel,
+      paymentFee,
       status: 'confirmed',
       isGuest: false,
       freeTicketUsed: payAmount === 0,
@@ -246,7 +269,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const booking = await Booking.create(bookingData);
 
     let payment: any = null;
-    if (payAmount > 0) {
+    if (payAmount > 0 && paymentChannel === 'pawapay_online') {
       let result;
       try {
         result = await paymentService.initiateCollection({
@@ -283,6 +306,31 @@ export async function createBooking(req: AuthRequest, res: Response) {
       //    so one pawaPay fee is charged per day instead of per booking.
       booking.payoutStatus = 'pending_disbursement';
       await booking.save();
+    } else if (payAmount > 0 && paymentChannel === 'momo_merchant') {
+      // Merchant code: no PawaPay initiation. Payment is verified manually.
+      booking.paymentStatus = 'processing';
+      booking.payoutStatus = 'pending_disbursement';
+      await booking.save();
+
+      // Generate orange merchant receipt image (async, non-blocking)
+      generateMerchantReceiptImage({
+        referenceCode: booking.referenceCode,
+        origin: booking.origin,
+        destination: booking.destination,
+        travelDate: new Date(booking.travelDate).toISOString().split('T')[0],
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+        totalAmount: payAmount,
+        passengerName: booking.passengerDetails?.[0]?.name || (booking as any).guestName || 'Passenger',
+      }).then(async ({ buffer, hash }) => {
+        const fileName = `${booking.referenceCode}-receipt-${hash.slice(0, 12)}.png`;
+        const filePath = path.join(env.uploadDir || './uploads', fileName);
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, buffer);
+        await Booking.findByIdAndUpdate(booking._id, { merchantReceiptImage: `/uploads/${fileName}` }).catch((err) => {
+          console.error('Failed to store merchant receipt image URL:', err?.message || err);
+        });
+      }).catch((err) => { console.error('Merchant receipt generation failed (non-critical):', err?.message || err); });
     } else {
       booking.paymentStatus = 'paid';
       booking.payoutStatus = 'skipped';
@@ -370,6 +418,8 @@ export async function createBooking(req: AuthRequest, res: Response) {
       booking: populatedBooking || booking,
       paymentStatus: booking.paymentStatus,
       paymentRef: (payment as any)?.depositId,
+      paymentChannel,
+      paymentFee,
     }, 'Booking created successfully', 201);
   } catch (error: any) {
     return sendError(res, error.message || 'Booking creation failed', 500);
@@ -381,9 +431,12 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const {
       routeId, agencyId, journeyType, origin, pickupPoint, destination,
       travelDate, travelTime, seats, passengerDetails,
-      paymentMethod, phone,
+      paymentMethod, phone, paymentChannel: rawPaymentChannel,
       guestName, contactPhone,
     } = req.body;
+
+    const paymentChannel: 'momo_merchant' | 'pawapay_online' =
+      rawPaymentChannel === 'momo_merchant' ? 'momo_merchant' : 'pawapay_online';
 
     if (!routeId || !agencyId || !journeyType || !origin || !destination || !travelDate || !travelTime || !seats || !paymentMethod || !phone) {
       return sendError(res, 'Missing required booking fields');
@@ -410,10 +463,17 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
     }
 
-    // Travel date must be tomorrow or later (Kigali time).
-    const tomorrowStr = getKigaliTomorrowStr();
-    if (String(travelDate) < tomorrowStr) {
-      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    if (journeyType === 'intercity') {
+      if (String(travelDate) < getKigaliDateStr()) {
+        return sendError(res, 'Travel date cannot be in the past. Please choose a valid date.', 400);
+      }
+      const intercityError = intercityDateTimeError(travelDate, travelTime);
+      if (intercityError) return sendError(res, intercityError, 400);
+    } else {
+      const tomorrowStr = getKigaliTomorrowStr();
+      if (String(travelDate) < tomorrowStr) {
+        return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+      }
     }
 
     const normalizedPhone = phone.replace(/\D/g, '');
@@ -457,9 +517,18 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const referenceCode = generateBookingRef();
 
     const breakdown = pricingBreakdown(effectivePrice, seats);
-    const systemFee = breakdown.bookingFee;
+    const systemFee = systemFeeFor(journeyType, effectivePrice, seats);
     const agencyAmount = totalAmount;
-    const payAmount = totalAmount + systemFee;
+    let payAmount = totalAmount + systemFee;
+
+    // Calculate payment-channel-specific fees
+    let paymentFee = 0;
+    if (payAmount > 0) {
+      if (paymentChannel === 'pawapay_online') {
+        paymentFee = pawapayFee(payAmount, totalAmount, env.pawapayDepositFeeRate, env.pawapayPayoutFeeRate, env.pawapayPayoutFixed);
+        payAmount += paymentFee;
+      }
+    }
 
     const payoutConfig = await getPayoutConfig();
     const { depositFee, payoutAmount, netSystemFee } = computeFees(payAmount, systemFee, agencyAmount);
@@ -498,6 +567,8 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       payoutStatus: 'pending',
       referenceCode,
       paymentMethod,
+      paymentChannel,
+      paymentFee,
       status: 'confirmed',
       isGuest: true,
       guestPhone: cleanPhone,
@@ -511,7 +582,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const booking = await Booking.create(bookingData);
 
     let payment: any = null;
-    if (payAmount > 0) {
+    if (payAmount > 0 && paymentChannel === 'pawapay_online') {
       let result;
       try {
         result = await paymentService.initiateCollection({
@@ -542,6 +613,31 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
 
       booking.payoutStatus = 'pending_disbursement';
       await booking.save();
+    } else if (payAmount > 0 && paymentChannel === 'momo_merchant') {
+      // Merchant code: no PawaPay initiation. Payment is verified manually.
+      booking.paymentStatus = 'processing';
+      booking.payoutStatus = 'pending_disbursement';
+      await booking.save();
+
+      // Generate orange merchant receipt image (async, non-blocking)
+      generateMerchantReceiptImage({
+        referenceCode: booking.referenceCode,
+        origin: booking.origin,
+        destination: booking.destination,
+        travelDate: new Date(booking.travelDate).toISOString().split('T')[0],
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+        totalAmount: payAmount,
+        passengerName: booking.passengerDetails?.[0]?.name || guestName || 'Passenger',
+      }).then(async ({ buffer, hash }) => {
+        const fileName = `${booking.referenceCode}-receipt-${hash.slice(0, 12)}.png`;
+        const filePath = path.join(env.uploadDir || './uploads', fileName);
+        fs.mkdirSync(path.dirname(filePath), { recursive: true });
+        fs.writeFileSync(filePath, buffer);
+        await Booking.findByIdAndUpdate(booking._id, { merchantReceiptImage: `/uploads/${fileName}` }).catch((err) => {
+          console.error('Failed to store merchant receipt image URL:', err?.message || err);
+        });
+      }).catch((err) => { console.error('Merchant receipt generation failed (non-critical):', err?.message || err); });
     } else {
       booking.paymentStatus = 'paid';
       booking.payoutStatus = 'skipped';
@@ -618,6 +714,8 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       booking: populatedBooking || booking,
       paymentStatus: booking.paymentStatus,
       paymentRef: (payment as any)?.depositId,
+      paymentChannel,
+      paymentFee,
       user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
       accessToken,
       refreshToken: refreshTokenVal,
@@ -751,7 +849,10 @@ export async function trackBooking(req: AuthRequest, res: Response) {
     // Verify the pawaPay collection: a booking only becomes paid when pawaPay
     // reports the deposit as COMPLETED. The ticket is issued here, never at
     // booking creation for a real payment.
-    if (booking.paymentStatus === 'processing' && env.paymentEnv !== 'development') {
+    // Merchant code payments are not verified through pawaPay — they require
+    // manual/admin confirmation, so skip this block entirely.
+    if (booking.paymentStatus === 'processing' && env.paymentEnv !== 'development'
+        && booking.paymentChannel !== 'momo_merchant') {
       const payment = await Payment.findOne({ booking: booking._id, depositId: { $exists: true, $ne: '' } });
       if (payment?.depositId) {
         try {
@@ -1437,6 +1538,28 @@ export async function getBookingsByAgency(_req: AuthRequest, res: Response) {
       { $sort: { count: -1 } },
     ]);
     return sendSuccess(res, { bookingsByAgency: data });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Public endpoint: returns payment configuration for the frontend.
+ * Exposes the merchant code, USSD template, and PawaPay fee rate so the
+ * client can generate the correct USSD string and display accurate pricing.
+ * No secrets are exposed — the merchant code is not sensitive (it is displayed
+ * to customers on the USSD prompt).
+ */
+export async function getPaymentConfig(_req: AuthRequest, res: Response) {
+  try {
+    return sendSuccess(res, {
+      merchantCode: env.momoMerchantCode,
+      merchantName: env.momoMerchantName,
+      ussdTemplate: env.momoUssdTemplate,
+      pawapayDepositFeeRate: env.pawapayDepositFeeRate,
+      pawapayPayoutFeeRate: env.pawapayPayoutFeeRate,
+      pawapayPayoutFixed: env.pawapayPayoutFixed,
+    });
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }

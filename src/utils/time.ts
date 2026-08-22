@@ -37,3 +37,33 @@ export function getKigaliTomorrowStr(date: Date = new Date()): string {
   tomorrow.setDate(tomorrow.getDate() + 1);
   return `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
 }
+
+export const INTERCITY_CURFEW_START_MIN = 21 * 60 + 30;
+export const INTERCITY_CURFEW_END_MIN = 4 * 60;
+export const INTERCITY_ADVANCE_MINUTES = 3 * 60;
+
+export function isInIntercityCurfew(time: string): boolean {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(time));
+  if (!match) return false;
+  const minutes = Number(match[1]) * 60 + Number(match[2]);
+  return minutes >= INTERCITY_CURFEW_START_MIN || minutes < INTERCITY_CURFEW_END_MIN;
+}
+
+export function intercityDateTimeError(
+  travelDate: string | undefined,
+  travelTime: string | undefined,
+  now: Date = new Date()
+): string | null {
+  if (!travelDate || !travelTime) return 'Missing travel date or departure time.';
+  if (isInIntercityCurfew(travelTime)) {
+    return 'Intercity departures are unavailable between 21:30 and 04:00. Please choose another departure time.';
+  }
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(travelTime));
+  if (!match) return 'Invalid departure time.';
+  if (String(travelDate).slice(0, 10) !== getKigaliDateStr(now)) return null;
+  const departureMinutes = Number(match[1]) * 60 + Number(match[2]);
+  if (departureMinutes < getKigaliTimeMinutes(now) + INTERCITY_ADVANCE_MINUTES) {
+    return 'Same-day intercity departures must be booked at least 3 hours in advance.';
+  }
+  return null;
+}

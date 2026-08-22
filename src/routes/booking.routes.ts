@@ -6,7 +6,7 @@ import {
   viewTicket, verifyTicket,
   getAgentBookings, getPickupAgentBookings,
   getTakenSeats, getBookingsByAgency,
-  abandonBooking,
+  abandonBooking, getPaymentConfig,
 } from '../controllers/BookingController';
 import { authenticate, authorize } from '../middlewares/auth';
 
@@ -14,6 +14,9 @@ const router = Router();
 
 // Guest booking (no auth required)
 router.post('/guest', createGuestBooking);
+
+// Payment configuration (no auth required — merchant code is public)
+router.get('/payment-config', getPaymentConfig);
 
 // Authenticated routes
 router.post('/', authenticate, createBooking);

@@ -23,7 +23,7 @@ export interface IBooking extends Document {
   user?: mongoose.Types.ObjectId;
   agency: mongoose.Types.ObjectId;
   route: mongoose.Types.ObjectId;
-  journeyType: 'east_africa';
+  journeyType: 'east_africa' | 'intercity';
   origin: string;
   pickupPoint?: string;
   destination: string;
@@ -48,10 +48,13 @@ export interface IBooking extends Document {
   rejectionReason?: string;
   ticketImage?: string;
   ticketHash?: string;
+  merchantReceiptImage?: string;
   ticketDownloaded: boolean;
   ticketDownloadCount: number;
   paymentStatus: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded';
   paymentMethod?: 'mom' | 'airtel' | 'mpesa';
+  paymentChannel?: 'momo_merchant' | 'pawapay_online';
+  paymentFee?: number;
   paymentRef?: string;
   transactionRef?: string;
   referenceCode: string;
@@ -90,7 +93,7 @@ const bookingSchema = new Schema<IBooking>(
     user: { type: Schema.Types.ObjectId, ref: 'User' },
     agency: { type: Schema.Types.ObjectId, ref: 'Agency', required: true },
     route: { type: Schema.Types.ObjectId, ref: 'Route', required: true },
-    journeyType: { type: String, enum: ['east_africa'], required: true },
+    journeyType: { type: String, enum: ['east_africa', 'intercity'], required: true },
     origin: { type: String, required: true },
     pickupPoint: { type: String },
     destination: { type: String, required: true },
@@ -126,10 +129,13 @@ const bookingSchema = new Schema<IBooking>(
     rejectionReason: { type: String },
     ticketImage: { type: String },
     ticketHash: { type: String },
+    merchantReceiptImage: { type: String },
     ticketDownloaded: { type: Boolean, default: false },
     ticketDownloadCount: { type: Number, default: 0 },
     paymentStatus: { type: String, enum: ['pending', 'processing', 'paid', 'failed', 'refunded'], default: 'pending' },
     paymentMethod: { type: String, enum: ['mom', 'airtel', 'mpesa'] },
+    paymentChannel: { type: String, enum: ['momo_merchant', 'pawapay_online'] },
+    paymentFee: { type: Number, default: 0 },
     paymentRef: { type: String },
     transactionRef: { type: String },
     referenceCode: { type: String, required: true, unique: true },

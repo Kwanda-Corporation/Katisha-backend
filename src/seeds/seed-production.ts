@@ -81,7 +81,7 @@ async function seedProduction() {
         exists.price = r.price;
         changed.push(`price ${exists.price} → ${r.price}`);
       }
-      const seedVia = r.stops[1]?.name || '';
+      const seedVia = r.type === 'intercity' ? '' : (r.stops[1]?.name || '');
       if ((exists.via || '') !== seedVia) {
         exists.via = seedVia || undefined;
         changed.push('via');
@@ -109,7 +109,7 @@ async function seedProduction() {
       type: r.type,
       origin: r.origin,
       destination: r.destination,
-      via: r.stops[1]?.name || undefined,
+      via: r.type === 'intercity' ? undefined : (r.stops[1]?.name || undefined),
       price: r.price,
       provinces: r.provinces,
       countries: r.countries || [],
@@ -123,12 +123,13 @@ async function seedProduction() {
 
   // ── Summary ──
   const eaCount = SEED_ROUTES.filter(r => r.type === 'east_africa').length;
+  const icCount = SEED_ROUTES.filter(r => r.type === 'intercity').length;
   console.log('\n═══════════════════════════════════════');
   console.log('  PRODUCTION SEED COMPLETE');
   console.log('═══════════════════════════════════════');
   console.log(`  Settings: ${SEED_SETTINGS.length} (existing + created)`);
   console.log(`  Agencies: ${SEED_AGENCIES.length} (existing + created)`);
-  console.log(`  Routes:   ${created} created, ${skipped} skipped (already exist) — ${eaCount} East Africa in data`);
+  console.log(`  Routes:   ${created} created, ${skipped} skipped (already exist) — ${eaCount} East Africa, ${icCount} Intercity in data`);
   console.log('═══════════════════════════════════════\n');
 
   await mongoose.disconnect();

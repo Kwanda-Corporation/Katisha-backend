@@ -195,6 +195,20 @@ export function bookingServiceFee(
   return Math.min(fee, cfg.maxFeePerTicket * n);
 }
 
+export const INTERCITY_FLAT_FEE = 300;
+
+/** Rwandan intercity journeys carry a flat 300 RWF system fee; every other
+ * journey type uses the margin-driven booking fee. */
+export function systemFeeFor(
+  journeyType: string | null | undefined,
+  ticketPrice: number,
+  seats: number,
+  cfg: PricingConfig = DEFAULT_PRICING
+): number {
+  if (journeyType === 'intercity') return INTERCITY_FLAT_FEE;
+  return bookingServiceFee(ticketPrice, seats, cfg);
+}
+
 export interface PricingBreakdown {
   ticketPrice: number;
   seats: number;
@@ -243,4 +257,35 @@ export function pricingBreakdown(
     customerTotal,
     marginPass: margin >= Math.min(required, achievableUnderCap),
   };
+}
+
+/**
+ * Calculate the full PawaPay processing fee for an online payment.
+ * This is the ADDITIONAL fee charged on top of the Katisha service fee,
+ * covering both the deposit transaction cost and the agency payout cost:
+ *
+ *   Deposit cost = depositRate × customerTotal
+ *     (PawaPay 1% + MTN pass-through 0.8791% = 1.8791% of the deposited amount)
+ *   Payout cost  = payoutRate × ticketValue + payoutFixed
+ *     (PawaPay 1% + MTN MoMo fixed 60 RWF of the ticket value paid to the agency)
+ *
+ * @param customerTotal  Ticket price + Katisha service fee (the amount deposited)
+ * @param ticketValue    Ticket price × seats (the amount paid out to the agency)
+ * @param depositRate    Deposit fee rate (default 0.018791 = 1.8791%)
+ * @param payoutRate     Payout fee rate (default 0.01 = 1%)
+ * @param payoutFixed    Fixed payout fee in RWF (default 60)
+ */
+export function pawapayFee(
+  customerTotal: number,
+  ticketValue: number,
+  depositRate: number = 0.018791,
+  payoutRate: number = 0.01,
+  payoutFixed: number = 60,
+): number {
+  const total = Number(customerTotal) || 0;
+  const ticket = Number(ticketValue) || 0;
+  if (total <= 0 && ticket <= 0) return 0;
+  const depositCost = Math.round(total * depositRate);
+  const payoutCost = Math.round(ticket * payoutRate) + payoutFixed;
+  return depositCost + payoutCost;
 }

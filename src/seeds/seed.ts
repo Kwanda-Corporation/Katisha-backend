@@ -140,7 +140,7 @@ async function seed() {
       type: r.type,
       origin: r.origin,
       destination: r.destination,
-      via: r.stops[1]?.name,
+      via: r.type === 'intercity' ? undefined : r.stops[1]?.name,
       price: r.price,
       provinces: r.provinces,
       countries: r.countries || [],
@@ -155,12 +155,13 @@ async function seed() {
 
   // Summary
   const eaCount = SEED_ROUTES.filter(r => r.type === 'east_africa').length;
+  const icCount = SEED_ROUTES.filter(r => r.type === 'intercity').length;
   console.log('\n═══════════════════════════════════════');
   console.log('  SEED COMPLETE');
   console.log('═══════════════════════════════════════');
   console.log(`  Users:    6`);
   console.log(`  Agencies: ${SEED_AGENCIES.length}`);
-  console.log(`  Routes:   ${routes.length} (${eaCount} East Africa)`);
+  console.log(`  Routes:   ${routes.length} (${eaCount} East Africa, ${icCount} Intercity)`);
   console.log(`  Settings: system_fee_percentage = ${feeSetting?.value}% of ticket price (capped)`);
   console.log('───────────────────────────────────────');
   console.log('  Login credentials (all):');

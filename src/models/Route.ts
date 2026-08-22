@@ -1,8 +1,10 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export type RouteType = 'east_africa' | 'intercity';
+
 export interface IRoute extends Document {
   agency: mongoose.Types.ObjectId;
-  type: 'east_africa';
+  type: RouteType;
   origin: string;
   destination: string;
   via?: string;
@@ -19,7 +21,7 @@ export interface IRoute extends Document {
 const routeSchema = new Schema<IRoute>(
   {
     agency: { type: Schema.Types.ObjectId, ref: 'Agency', required: true },
-    type: { type: String, enum: ['east_africa'], required: true },
+    type: { type: String, enum: ['east_africa', 'intercity'], required: true },
     origin: { type: String, required: true, trim: true },
     destination: { type: String, required: true, trim: true },
     via: { type: String, trim: true },
