@@ -746,8 +746,22 @@ export async function getUserBookings(req: AuthRequest, res: Response) {
     } else {
       // A booking is only "placed" once its payment is confirmed. Processing or
       // failed payments must NOT appear in the user's trips — a ticket is only
-      // issued after pawaPay verifies the deposit as COMPLETED.
-      filter.paymentStatus = 'paid';
+      // issued after pawaPay verifies the deposit as COMPLETED. One exception:
+      // MoMo merchant-code payments stay "processing" until a system admin
+      // reviews them, and passengers must still be able to open their stored
+      // payment receipt from My Trips while the review is pending.
+      filter.$and = [
+        {
+          $or: [
+            { paymentStatus: 'paid' },
+            {
+              paymentChannel: 'momo_merchant',
+              paymentStatus: 'processing',
+              status: { $nin: ['cancelled', 'rejected'] },
+            },
+          ],
+        },
+      ];
     }
     if (req.query.referenceCode) filter.referenceCode = req.query.referenceCode;
 
