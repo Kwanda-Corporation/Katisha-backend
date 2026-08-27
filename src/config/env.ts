@@ -65,7 +65,7 @@ export const env = {
     pass: process.env.SMTP_PASS || '',
     from: process.env.SMTP_FROM || 'noreply@katisha.today',
   },
-  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '38675978825-8bhtep3f7f9hi60hkaln4s3ab9hggd8a.apps.googleusercontent.com',
   momoMerchantCode: process.env.MOMO_MERCHANT_CODE || '2228178',
   momoMerchantName: process.env.MOMO_MERCHANT_NAME || 'Manzi Alpe',
   momoUssdTemplate: process.env.MOMO_USSD_TEMPLATE || '*182*8*1*{{code}}*{{amount}}#',
