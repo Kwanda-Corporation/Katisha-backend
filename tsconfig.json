@@ -14,7 +14,7 @@
     "declarationMap": true,
     "sourceMap": true,
     "moduleResolution": "node",
-    "types": ["node", "express", "mongoose", "jsonwebtoken", "bcryptjs", "multer", "uuid"]
+    "types": ["node", "express", "mongoose", "jsonwebtoken", "bcryptjs", "multer", "uuid", "jest"]
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "src/__tests__", "src/**/*.test.ts", "src/**/*.spec.ts"]
