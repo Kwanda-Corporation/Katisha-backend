@@ -13,7 +13,8 @@
     "declaration": true,
     "declarationMap": true,
     "sourceMap": true,
-    "moduleResolution": "node"
+    "moduleResolution": "node",
+    "types": ["node", "express", "mongoose", "jsonwebtoken", "bcryptjs", "multer", "uuid"]
   },
   "include": ["src/**/*"],
   "exclude": ["node_modules", "dist", "src/__tests__", "src/**/*.test.ts", "src/**/*.spec.ts"]
