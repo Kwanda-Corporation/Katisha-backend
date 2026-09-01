@@ -10,6 +10,7 @@ import {
   getPendingMomoPayments, approveMomoPayment, rejectMomoPayment,
 } from '../controllers/BookingController';
 import { authenticate, authorize } from '../middlewares/auth';
+import { sanitizeReferenceCode, sanitizeIdParam } from '../middlewares/validate';
 
 const router = Router();
 
@@ -21,8 +22,8 @@ router.get('/payment-config', getPaymentConfig);
 
 // Authenticated routes
 router.post('/', authenticate, createBooking);
-router.get('/track/:referenceCode', trackBooking);
-router.get('/verify/:referenceCode', verifyTicket);
+router.get('/track/:referenceCode', sanitizeReferenceCode, trackBooking);
+router.get('/verify/:referenceCode', sanitizeReferenceCode, verifyTicket);
 router.get('/taken-seats', getTakenSeats);
 
 router.get('/by-agency', authenticate, getBookingsByAgency);
@@ -36,17 +37,17 @@ router.get('/pickup-agent/today', authenticate, authorize('pickup_agent'), getPi
 // MoMo merchant-code payment review (system admin only). Payments made via
 // the merchant code stay "processing" (pending) until reviewed here.
 router.get('/payments/momo/pending', authenticate, authorize('system_admin'), getPendingMomoPayments);
-router.patch('/:id/payment/approve', authenticate, authorize('system_admin'), approveMomoPayment);
-router.patch('/:id/payment/reject', authenticate, authorize('system_admin'), rejectMomoPayment);
+router.patch('/:id/payment/approve', authenticate, authorize('system_admin'), sanitizeIdParam, approveMomoPayment);
+router.patch('/:id/payment/reject', authenticate, authorize('system_admin'), sanitizeIdParam, rejectMomoPayment);
 
-router.post('/:id/cancel', authenticate, cancelBooking);
-router.post('/:id/abandon', authenticate, abandonBooking);
+router.post('/:id/cancel', authenticate, sanitizeIdParam, cancelBooking);
+router.post('/:id/abandon', authenticate, sanitizeIdParam, abandonBooking);
 
 // Parameterized routes
-router.get('/:id/ticket', authenticate, viewTicket);
-router.get('/:id', authenticate, getBooking);
-router.patch('/:id/confirm', authenticate, authorize('agent', 'agency_admin'), confirmBooking);
-router.patch('/:id/issue', authenticate, authorize('agent', 'agency_admin'), issueBooking);
-router.patch('/:id/reject', authenticate, authorize('agent', 'agency_admin'), rejectBooking);
+router.get('/:id/ticket', authenticate, sanitizeIdParam, viewTicket);
+router.get('/:id', authenticate, sanitizeIdParam, getBooking);
+router.patch('/:id/confirm', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, confirmBooking);
+router.patch('/:id/issue', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, issueBooking);
+router.patch('/:id/reject', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, rejectBooking);
 
 export default router;

@@ -19,6 +19,8 @@ export interface IUser extends Document {
   loyaltyPoints: number;
   freeTickets: number;
   bookingCount: number;
+  failedLoginAttempts: number;
+  lockedUntil?: Date;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -43,6 +45,8 @@ const userSchema = new Schema<IUser>(
     loyaltyPoints: { type: Number, default: 0 },
     freeTickets: { type: Number, default: 0 },
     bookingCount: { type: Number, default: 0 },
+    failedLoginAttempts: { type: Number, default: 0 },
+    lockedUntil: { type: Date },
   },
   { timestamps: true }
 );

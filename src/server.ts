@@ -14,12 +14,36 @@ import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupS
 import { startPayoutScheduler, stopPayoutScheduler } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
 import pawaPayRoutes from './routes/pawapay.routes';
+import { apiLimiter } from './middlewares/rateLimiter';
+import { validateInput } from './middlewares/validate';
+import { optionalAuthForUploads } from './middlewares/uploadAuth';
 
 
 const app = express();
 const httpServer = createServer(app);
 
-app.use(helmet({ crossOriginResourcePolicy: { policy: 'cross-origin' } }));
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  hsts: {
+    maxAge: 31536000,
+    includeSubDomains: true,
+    preload: true,
+  },
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      scriptSrc: ["'self'"],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      imgSrc: ["'self'", 'data:', 'https:'],
+      connectSrc: ["'self'"],
+      fontSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      mediaSrc: ["'self'"],
+      frameSrc: ["'none'"],
+    },
+  },
+  referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
+}));
 app.use(cors({
   origin: (origin, callback) => {
     const allowed = env.corsOrigin.split(',');
@@ -36,18 +60,17 @@ app.use(cors({
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true }));
 
-app.use('/uploads', express.static(path.resolve(__dirname, '../uploads')));
+// Input validation and sanitization
+app.use(validateInput);
+
+// Secure uploads directory - require auth or valid referer
+app.use('/uploads', optionalAuthForUploads, express.static(path.resolve(__dirname, '../uploads')));
 
 // pawaPay webhook must NOT be rate-limited or behind authentication, and must
 // stay reachable even if the /api limiter is saturated.
 app.use(pawaPayRoutes);
 
-const limiter = rateLimit({
-  windowMs: 60 * 1000,
-  max: 300,
-  message: { error: 'Too many requests, please try again later' },
-});
-app.use('/api/', limiter);
+app.use('/api/', apiLimiter);
 
 app.use('/api', routes);
 

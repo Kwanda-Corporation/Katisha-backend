@@ -5,19 +5,15 @@ const envFile = process.env.NODE_ENV === 'production' ? '.env.production' : '.en
 dotenv.config({ path: path.resolve(__dirname, '../../', envFile) });
 dotenv.config({ path: path.resolve(__dirname, '../../', '.env') });
 
-const FALLBACK_SECRET = 'fallback-secret';
-const FALLBACK_REFRESH_SECRET = 'fallback-refresh-secret';
-const FALLBACK_MONGODB_URI = 'mongodb://localhost:27017/vuduka';
-
 if (process.env.NODE_ENV === 'production') {
   const problems: string[] = [];
-  if (!process.env.JWT_SECRET || process.env.JWT_SECRET === FALLBACK_SECRET) {
-    problems.push('JWT_SECRET is missing or still the fallback value');
+  if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+    problems.push('JWT_SECRET is missing or too short (minimum 32 characters)');
   }
-  if (!process.env.JWT_REFRESH_SECRET || process.env.JWT_REFRESH_SECRET === FALLBACK_REFRESH_SECRET) {
-    problems.push('JWT_REFRESH_SECRET is missing or still the fallback value');
+  if (!process.env.JWT_REFRESH_SECRET || process.env.JWT_REFRESH_SECRET.length < 32) {
+    problems.push('JWT_REFRESH_SECRET is missing or too short (minimum 32 characters)');
   }
-  if (!process.env.MONGODB_URI || process.env.MONGODB_URI === FALLBACK_MONGODB_URI) {
+  if (!process.env.MONGODB_URI || process.env.MONGODB_URI === 'mongodb://localhost:27017/vuduka') {
     problems.push('MONGODB_URI is missing or still the local fallback');
   }
   if (process.env.PAYMENT_ENV !== 'production') {
@@ -31,13 +27,21 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+function requireEnv(key: string, minLength = 1): string {
+  const value = process.env[key];
+  if (!value || value.length < minLength) {
+    throw new Error(`[env] Missing or invalid required environment variable: ${key}`);
+  }
+  return value;
+}
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT || '5001', 10),
   mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/vuduka',
-  jwtSecret: process.env.JWT_SECRET || 'fallback-secret',
+  jwtSecret: process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_SECRET is required in production'); })() : 'dev-secret-do-not-use-in-production'),
   jwtExpiry: process.env.JWT_EXPIRY || '24h',
-  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'fallback-refresh-secret',
+  jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_REFRESH_SECRET is required in production'); })() : 'dev-refresh-secret-do-not-use-in-production'),
   jwtRefreshExpiry: process.env.JWT_REFRESH_EXPIRY || '30d',
   corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
   paymentEnv: process.env.PAYMENT_ENV || 'sandbox',
@@ -65,7 +69,7 @@ export const env = {
     pass: process.env.SMTP_PASS || '',
     from: process.env.SMTP_FROM || 'noreply@katisha.today',
   },
-  googleClientId: process.env.GOOGLE_CLIENT_ID || '38675978825-8bhtep3f7f9hi60hkaln4s3ab9hggd8a.apps.googleusercontent.com',
+  googleClientId: process.env.GOOGLE_CLIENT_ID || '',
   momoMerchantCode: process.env.MOMO_MERCHANT_CODE || '2228178',
   momoMerchantName: process.env.MOMO_MERCHANT_NAME || 'Manzi Alpe',
   momoUssdTemplate: process.env.MOMO_USSD_TEMPLATE || '*182*8*1*{{code}}*{{amount}}#',

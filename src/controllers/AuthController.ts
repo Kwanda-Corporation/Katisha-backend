@@ -53,7 +53,7 @@ export async function register(req: Request, res: Response) {
       refreshToken,
     }, 'Account created successfully', 201);
   } catch (error: any) {
-    return sendError(res, error.message || 'Registration failed', 500);
+    return sendError(res, 'Registration failed', 500);
   }
 }
 
@@ -308,9 +308,32 @@ export async function login(req: Request, res: Response) {
       return sendError(res, 'Invalid credentials');
     }
 
+    // Check if account is locked due to too many failed attempts
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      const minutesLeft = Math.ceil((user.lockedUntil.getTime() - Date.now()) / (1000 * 60));
+      return sendError(res, `Account is temporarily locked. Try again in ${minutesLeft} minutes.`, 423);
+    }
+
     const isMatch = await bcrypt.compare(password, user.password);
     if (!isMatch) {
+      // Increment failed login attempts
+      user.failedLoginAttempts = (user.failedLoginAttempts || 0) + 1;
+      
+      // Lock account after 5 failed attempts for 15 minutes
+      if (user.failedLoginAttempts >= 5) {
+        user.lockedUntil = new Date(Date.now() + 15 * 60 * 1000);
+        user.failedLoginAttempts = 0;
+      }
+      await user.save();
+      
       return sendError(res, 'Invalid credentials');
+    }
+
+    // Reset failed attempts on successful login
+    if (user.failedLoginAttempts > 0) {
+      user.failedLoginAttempts = 0;
+      user.lockedUntil = undefined;
+      await user.save();
     }
 
     const payload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
@@ -331,7 +354,7 @@ export async function login(req: Request, res: Response) {
       refreshToken: refreshTokenVal,
     }, 'Login successful');
   } catch (error: any) {
-    return sendError(res, error.message || 'Login failed', 500);
+    return sendError(res, 'Login failed', 500);
   }
 }
 
@@ -420,7 +443,7 @@ export async function forgotPassword(req: Request, res: Response) {
       return sendSuccess(res, null, 'If the email exists, a reset code has been sent');
     }
 
-    const resetCode = Math.floor(100000 + Math.random() * 900000).toString();
+    const resetCode = crypto.randomBytes(24).toString('hex');
     user.resetPasswordToken = resetCode;
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
@@ -429,7 +452,7 @@ export async function forgotPassword(req: Request, res: Response) {
 
     return sendSuccess(res, { email }, 'If the email exists, a reset code has been sent');
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Failed to process request', 500);
   }
 }
 
@@ -452,7 +475,7 @@ export async function verifyCode(req: Request, res: Response) {
 
     return sendSuccess(res, { resetToken: code, email: user.email }, 'Code verified');
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Failed to verify code', 500);
   }
 }
 
@@ -480,6 +503,6 @@ export async function resetPassword(req: Request, res: Response) {
 
     return sendSuccess(res, null, 'Password reset successful');
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Failed to reset password', 500);
   }
 }

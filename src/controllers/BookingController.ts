@@ -504,11 +504,8 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         role: 'user',
         language: 'en',
       });
-    } else if (user.name !== guestName) {
-      // Update existing user's name to match what the guest entered
-      user.name = guestName;
-      await user.save();
     }
+    // Don't reveal if user already exists - just proceed with booking
 
     const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
 
@@ -853,10 +850,8 @@ export async function trackBooking(req: AuthRequest, res: Response) {
     const { referenceCode } = req.params;
     
     const booking = await Booking.findOne({ referenceCode })
-      .populate('user', 'name email phone')
-      .populate('agency', 'name logo phone email')
-      .populate('route', 'origin destination via price')
-      .populate('confirmedBy', 'name');
+      .populate('agency', 'name logo')
+      .populate('route', 'origin destination via price');
 
     if (!booking) return sendError(res, 'Booking not found', 404);
 
@@ -908,9 +903,27 @@ export async function trackBooking(req: AuthRequest, res: Response) {
 
     const ticket = await Ticket.findOne({ booking: booking._id });
 
-    return sendSuccess(res, { booking, ticket });
+    // Return limited PII for public endpoint - no passenger names, phones, or emails
+    return sendSuccess(res, {
+      booking: {
+        referenceCode: booking.referenceCode,
+        origin: booking.origin,
+        destination: booking.destination,
+        travelDate: booking.travelDate,
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+        status: booking.status,
+        paymentStatus: booking.paymentStatus,
+        agency: booking.agency,
+        route: booking.route,
+      },
+      ticket: ticket ? {
+        imageUrl: ticket.imageUrl,
+        hash: ticket.hash,
+      } : null,
+    });
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Unable to track booking', 500);
   }
 }
 
@@ -1255,6 +1268,7 @@ export async function verifyTicket(req: AuthRequest, res: Response) {
     const ticket = await Ticket.findOne({ booking: booking._id });
     if (!ticket) return sendError(res, 'Ticket not found', 404);
 
+    // Return limited PII for public endpoint
     return sendSuccess(res, {
       valid: true,
       booking: {
@@ -1265,7 +1279,6 @@ export async function verifyTicket(req: AuthRequest, res: Response) {
         travelDate: booking.travelDate,
         travelTime: booking.travelTime,
         seats: booking.seats,
-        passengerDetails: booking.passengerDetails,
       },
       ticket: {
         imageUrl: ticket.watermarkUrl,
@@ -1274,7 +1287,7 @@ export async function verifyTicket(req: AuthRequest, res: Response) {
       },
     });
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Unable to verify ticket', 500);
   }
 }
 
@@ -1538,7 +1551,7 @@ export async function getTakenSeats(req: AuthRequest, res: Response) {
 
     return sendSuccess(res, { takenSeats });
   } catch (error: any) {
-    return sendError(res, error.message, 500);
+    return sendError(res, 'Unable to get taken seats', 500);
   }
 }
 
