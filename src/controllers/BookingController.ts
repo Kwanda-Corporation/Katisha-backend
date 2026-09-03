@@ -845,7 +845,12 @@ export async function getBooking(req: AuthRequest, res: Response) {
 
     if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
       const isOwner = booking.user?.toString() === req.user.userId;
-      const isGuestMatch = booking.isGuest && booking.guestPhone && booking.guestPhone === req.user.email;
+      // Guest accounts are identified by phone (they have no email), so match
+      // the booking's guest phone against the authenticated user's phone (or
+      // email as a fallback) when the ownership id doesn't line up.
+      const isGuestMatch = booking.isGuest && booking.guestPhone && (
+        booking.guestPhone === req.user.phone || booking.guestPhone === req.user.email
+      );
       if (!isOwner && !isGuestMatch) {
         return sendError(res, 'Access denied', 403);
       }
@@ -1173,7 +1178,9 @@ export async function viewTicket(req: AuthRequest, res: Response) {
     // Verify ownership
     if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
       const isOwner = booking.user?.toString() === req.user.userId;
-      const isGuestMatch = booking.isGuest && booking.guestPhone && booking.guestPhone === req.user.email;
+      const isGuestMatch = booking.isGuest && booking.guestPhone && (
+        booking.guestPhone === req.user.phone || booking.guestPhone === req.user.email
+      );
       if (!isOwner && !isGuestMatch) {
         return sendError(res, 'Access denied', 403);
       }

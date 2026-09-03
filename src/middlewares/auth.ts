@@ -8,6 +8,7 @@ export interface AuthRequest extends Request {
     userId: string;
     role: string;
     email?: string;
+    phone?: string;
     agency?: string;
   };
 }
@@ -22,7 +23,7 @@ export async function authenticate(req: AuthRequest, res: Response, next: NextFu
     const token = authHeader.split(' ')[1];
     const decoded = verifyAccessToken(token);
 
-    const user = await User.findById(decoded.userId).select('_id email role isActive agency');
+    const user = await User.findById(decoded.userId).select('_id email phone role isActive agency');
     if (!user || !user.isActive) {
       return sendError(res, 'User not found or inactive', 401);
     }
@@ -31,6 +32,7 @@ export async function authenticate(req: AuthRequest, res: Response, next: NextFu
       userId: decoded.userId,
       role: user.role,
       email: user.email || decoded.email,
+      phone: user.phone,
       agency: user.agency?.toString(),
     };
 
@@ -50,7 +52,7 @@ export async function optionalAuth(req: AuthRequest, res: Response, next: NextFu
     const token = authHeader.split(' ')[1];
     const decoded = verifyAccessToken(token);
 
-    const user = await User.findById(decoded.userId).select('_id email role isActive agency');
+    const user = await User.findById(decoded.userId).select('_id email phone role isActive agency');
     if (!user || !user.isActive) {
       return next();
     }
@@ -59,6 +61,7 @@ export async function optionalAuth(req: AuthRequest, res: Response, next: NextFu
       userId: decoded.userId,
       role: user.role,
       email: user.email || decoded.email,
+      phone: user.phone,
       agency: user.agency?.toString(),
     };
 
