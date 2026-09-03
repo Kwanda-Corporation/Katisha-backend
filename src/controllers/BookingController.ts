@@ -672,6 +672,20 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     user.refreshToken = refreshTokenVal;
     await user.save();
 
+    // Notify the guest user about their created booking (so the in-app
+    // Notifications tab is populated for guest accounts too).
+    try {
+      await Notification.create({
+        user: user._id,
+        booking: booking._id,
+        type: 'booking_created',
+        title: 'Booking Created',
+        message: `Your booking ${referenceCode} has been created. Route: ${origin} → ${destination}. Total: ${payAmount} RWF`,
+      });
+    } catch (notifErr) {
+      console.warn('Guest booking notification failed:', notifErr);
+    }
+
     // Notify agency admin
     let agencyAdminUser: any = null;
     try {
@@ -883,6 +897,13 @@ export async function trackBooking(req: AuthRequest, res: Response) {
                 referenceCode: booking.referenceCode,
                 status: 'confirmed',
               });
+              await Notification.create({
+                user: booking.user,
+                booking: booking._id,
+                type: 'booking_confirmed',
+                title: 'Payment Confirmed',
+                message: `Your payment for booking ${booking.referenceCode} was received. Your ticket is now ready.`,
+              }).catch((notifErr: any) => console.warn('Payment confirmation notification failed:', notifErr));
             }
           } else if (['FAILED', 'REJECTED', 'EXPIRED', 'NOT_FOUND'].includes(status)) {
             // Terminal failure from pawaPay — mark both records failed and cancel
