@@ -57,6 +57,34 @@ export async function markAsRead(req: AuthRequest, res: Response) {
   }
 }
 
+export async function deleteNotification(req: AuthRequest, res: Response) {
+  try {
+    const result = await Notification.findOneAndDelete({
+      _id: req.params.id,
+      // Allow removal when the notification belongs to the user, or is a
+      // platform-wide announcement the user can dismiss from their own list.
+      ...(req.user?.role !== 'system_admin'
+        ? {
+            $and: [
+              {
+                $or: [
+                  { user: req.user?.userId },
+                  { type: 'announcement' },
+                ],
+              },
+            ],
+          }
+        : {}),
+    });
+
+    if (!result) return sendError(res, 'Notification not found', 404);
+
+    return sendSuccess(res, { id: result._id }, 'Notification removed');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
 export async function createAnnouncement(req: AuthRequest, res: Response) {
   try {
     const { title, message, targetRole } = req.body;
