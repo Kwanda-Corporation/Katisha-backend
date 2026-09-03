@@ -829,7 +829,7 @@ export async function getBooking(req: AuthRequest, res: Response) {
 
     if (!booking) return sendError(res, 'Booking not found', 404);
 
-    if (req.user?.role === 'regular_user') {
+    if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
       const isOwner = booking.user?.toString() === req.user.userId;
       const isGuestMatch = booking.isGuest && booking.guestPhone && booking.guestPhone === req.user.email;
       if (!isOwner && !isGuestMatch) {
@@ -1393,7 +1393,7 @@ export async function cancelBooking(req: AuthRequest, res: Response) {
     const booking = await Booking.findById(id);
     if (!booking) return sendError(res, 'Booking not found', 404);
 
-    if (req.user?.role === 'regular_user') {
+    if (req.user?.role === 'user' || req.user?.role === 'regular_user') {
       if (booking.user?.toString() !== req.user.userId) {
         return sendError(res, 'Access denied', 403);
       }

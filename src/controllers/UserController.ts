@@ -12,7 +12,7 @@ export const getUsers = async (req: AuthRequest, res: Response) => {
     else if (req.user?.role === 'agency_admin') {
       filter.agency = req.user.agency;
     }
-    const users = await User.find(filter).select('-password -setupToken -setupTokenExpires');
+    const users = await User.find(filter).select('-password -refreshToken -resetPasswordToken -resetPasswordExpires -setupToken -setupTokenExpires');
     return res.json({ success: true, data: { users } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
@@ -30,7 +30,14 @@ export const toggleUserStatus = async (req: AuthRequest, res: Response) => {
     }
     user.isActive = isActive;
     await user.save();
-    return res.json({ success: true, data: { user: user.toObject() } });
+    const sanitized: any = user.toObject();
+    delete sanitized.password;
+    delete sanitized.refreshToken;
+    delete sanitized.resetPasswordToken;
+    delete sanitized.resetPasswordExpires;
+    delete sanitized.setupToken;
+    delete sanitized.setupTokenExpires;
+    return res.json({ success: true, data: { user: sanitized } });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }

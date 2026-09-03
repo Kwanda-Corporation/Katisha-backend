@@ -1,4 +1,5 @@
 import { v4 as uuidv4 } from 'uuid';
+import crypto from 'crypto';
 
 export function generateReferenceCode(): string {
   const prefix = 'VKD';
@@ -7,9 +8,12 @@ export function generateReferenceCode(): string {
   return `${prefix}-${timestamp}-${random}`;
 }
 
+// Booking reference codes act as bearer tokens for public "track by code"
+// endpoints that return passenger details, so the random portion must come
+// from a cryptographically secure source — never Math.random().
 export function generateBookingRef(): string {
   const prefix = 'BOK';
   const timestamp = Date.now().toString(36).toUpperCase().slice(-4);
-  const random = Math.random().toString(36).substring(2, 7).toUpperCase();
+  const random = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `${prefix}-${timestamp}-${random}`;
 }
