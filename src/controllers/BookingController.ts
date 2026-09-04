@@ -22,7 +22,7 @@ import { getKigaliDateStr, getKigaliTomorrowStr, intercityDateTimeError } from '
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateMerchantReceiptImage } from '../utils/merchantReceiptImage';
-import { emitToAgency, emitToUser } from '../services/SocketService';
+import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
 import fs from 'fs';
@@ -897,8 +897,8 @@ export async function trackBooking(req: AuthRequest, res: Response) {
             }
 
             if (booking.user) {
-              emitToUser(booking.user.toString(), 'booking_status', {
-                bookingId: booking._id,
+              emitPaymentStatus(booking.user.toString(), {
+                bookingId: booking._id.toString(),
                 referenceCode: booking.referenceCode,
                 status: 'confirmed',
               });
@@ -918,9 +918,17 @@ export async function trackBooking(req: AuthRequest, res: Response) {
             payment.status = 'failed';
             booking.status = 'cancelled';
             await Promise.all([booking.save(), payment.save()]);
+
+            if (booking.user) {
+              emitPaymentStatus(booking.user.toString(), {
+                bookingId: booking._id.toString(),
+                referenceCode: booking.referenceCode,
+                status: 'failed',
+              });
+            }
           }
-          // else: PROCESSING / ACCEPTED — the deposit is still in flight; the
-          // booking keeps waiting and can be verified again later.
+          // else: PROCESSING / ACCEPTED / UNKNOWN — the deposit is still in
+          // flight or pawaPay was temporarily unreachable; keep polling.
         } catch (verifyErr: any) {
           console.warn(`[Payment] Deposit verification failed for ${booking.referenceCode}:`, verifyErr?.message || verifyErr);
         }
@@ -950,6 +958,87 @@ export async function trackBooking(req: AuthRequest, res: Response) {
     });
   } catch (error: any) {
     return sendError(res, 'Unable to track booking', 500);
+  }
+}
+
+/**
+ * Lightweight payment-status-only endpoint for rapid polling.
+ * Returns just `{ paymentStatus, status }` — no populated fields, no ticket
+ * lookup. Still actively verifies with pawaPay when the booking is
+ * 'processing' so the caller always gets the latest status.
+ */
+export async function trackBookingStatus(req: AuthRequest, res: Response) {
+  try {
+    const { referenceCode } = req.params;
+
+    const booking = await Booking.findOne({ referenceCode })
+      .select('paymentStatus status paymentChannel paymentRef');
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    // Verify with pawaPay if still processing (same logic as trackBooking)
+    if (booking.paymentStatus === 'processing' && env.paymentEnv !== 'development'
+        && booking.paymentChannel !== 'momo_merchant') {
+      const payment = await Payment.findOne({ booking: booking._id, depositId: { $exists: true, $ne: '' } })
+        .select('depositId');
+      if (payment?.depositId) {
+        try {
+          const { status } = await paymentService.verifyCollection(payment.depositId);
+          if (status === 'COMPLETED') {
+            booking.paymentStatus = 'paid';
+            await booking.save();
+            Payment.updateOne(
+              { booking: booking._id },
+              { $set: { status: 'paid', transactionId: `PAY-${Date.now()}` } },
+            ).catch(() => {});
+
+            const existingTicket = await Ticket.findOne({ booking: booking._id });
+            if (!existingTicket) {
+              const fullBooking = await Booking.findById(booking._id);
+              if (fullBooking) {
+                const fullPayment = await Payment.findOne({ booking: booking._id });
+                if (fullPayment) {
+                  try { await issueTicketForBooking(fullBooking, fullPayment); } catch {}
+                }
+              }
+            }
+
+            if (booking.user) {
+              emitPaymentStatus(booking.user.toString(), {
+                bookingId: booking._id.toString(),
+                referenceCode: booking.referenceCode,
+                status: 'confirmed',
+              });
+            }
+          } else if (['FAILED', 'REJECTED', 'EXPIRED', 'NOT_FOUND'].includes(status)) {
+            booking.paymentStatus = 'failed';
+            booking.status = 'cancelled';
+            await booking.save();
+            Payment.updateOne(
+              { booking: booking._id },
+              { $set: { status: 'failed' } },
+            ).catch(() => {});
+
+            if (booking.user) {
+              emitPaymentStatus(booking.user.toString(), {
+                bookingId: booking._id.toString(),
+                referenceCode: booking.referenceCode,
+                status: 'failed',
+              });
+            }
+          }
+        } catch {
+          // pawaPay temporarily unreachable — return current DB status
+        }
+      }
+    }
+
+    return sendSuccess(res, {
+      paymentStatus: booking.paymentStatus,
+      status: booking.status,
+    });
+  } catch (error: any) {
+    return sendError(res, 'Unable to check payment status', 500);
   }
 }
 

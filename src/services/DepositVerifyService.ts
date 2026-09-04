@@ -2,7 +2,7 @@ import Booking from '../models/Booking';
 import Payment from '../models/Payment';
 import Ticket from '../models/Ticket';
 import { paymentService } from './PaymentService';
-import { emitToUser } from './SocketService';
+import { emitToUser, emitPaymentStatus } from './SocketService';
 import { env } from '../config/env';
 import { issueTicketForBooking } from '../controllers/BookingController';
 
@@ -10,7 +10,7 @@ import { issueTicketForBooking } from '../controllers/BookingController';
 // (they fire the moment a deposit reaches a final status); this sweeper only
 // catches missed callbacks / closed-tab cases, so a fast-but-modest cadence is
 // plenty and avoids hammering pawaPay while a payment is pending.
-const VERIFY_INTERVAL_MS = 5 * 1000;
+const VERIFY_INTERVAL_MS = 3 * 1000;
 
 let verifierTimer: ReturnType<typeof setInterval> | null = null;
 let sweeping = false;
@@ -42,7 +42,7 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
     }
 
     if (booking.user) {
-      emitToUser(booking.user.toString(), 'booking_status', {
+      emitPaymentStatus(booking.user.toString(), {
         bookingId: booking._id,
         referenceCode: booking.referenceCode,
         status: 'confirmed',
@@ -58,7 +58,7 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
     await Promise.all([booking.save(), payment.save()]);
 
     if (booking.user) {
-      emitToUser(booking.user.toString(), 'booking_status', {
+      emitPaymentStatus(booking.user.toString(), {
         bookingId: booking._id,
         referenceCode: booking.referenceCode,
         status: 'failed',

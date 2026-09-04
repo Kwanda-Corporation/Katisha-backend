@@ -43,7 +43,7 @@ export class PaymentService {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${this.token}`,
       },
-      timeout: 30000,
+      timeout: 10000,
     });
   }
 
@@ -124,10 +124,12 @@ export class PaymentService {
       // `data.data.status` — mirror verifyPayout so 'COMPLETED' is actually seen.
       const inner = response.data?.data?.status;
       return { status: inner || response.data?.status || 'NOT_FOUND' };
-    } catch {
-      // Transport/HTTP error (timeout, 5xx, network) — the deposit is still in
-      // flight and may complete, so report UNKNOWN instead of a terminal FAILED
-      // that would wrongly cancel the booking.
+    } catch (err: any) {
+      // Transport/HTTP error (timeout, 5xx, network) — log for debugging and
+      // report UNKNOWN so the caller knows the check failed (rather than
+      // silently treating it as "still processing").
+      const reason = err?.code || err?.message || 'unknown';
+      console.warn(`[Payment] verifyCollection failed for ${depositId}: ${reason}`);
       return { status: 'UNKNOWN' };
     }
   }
