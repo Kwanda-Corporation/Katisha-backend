@@ -23,7 +23,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
           envs: GHCR_PAT,GHCR_USERNAME,DEPLOY_PATH
           script: |
             set -euo pipefail

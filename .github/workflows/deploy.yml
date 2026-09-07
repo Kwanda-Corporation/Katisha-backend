@@ -6,7 +6,7 @@
 #                       to .env.production on the server before `up -d`.
 #   SSH_HOST          — VPS hostname/IP
 #   SSH_USERNAME      — SSH user (must be able to run docker)
-#   SSH_PRIVATE_KEY   — SSH private key (ed25519 or RSA)
+#   SSH_PRIVATE_KEY   — *** UPDATED: Put your plain text password here ***
 # Optional secrets:
 #   SSH_PORT          — default 22
 #   DEPLOY_PATH       — directory on the server, default /opt/katisha
@@ -83,7 +83,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
           source: "docker-compose.prod.yml,deploy.sh"
           target: ${{ env.DEPLOY_PATH }}
 
@@ -93,7 +93,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
-          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
           envs: PROD_ENV,GHCR_PAT,GHCR_USERNAME,DEPLOY_PATH
           script: |
             set -euo pipefail
