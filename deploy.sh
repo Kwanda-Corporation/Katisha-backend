@@ -13,7 +13,8 @@ docker compose -f "$COMPOSE_FILE" up -d
 
 echo ">>> Waiting for API health"
 for i in $(seq 1 30); do
-  if docker compose -f "$COMPOSE_FILE" exec -T api wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
+  # Bypasses the config-file exec bug by checking the container directly via its docker container name
+  if docker exec $(docker compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
     echo ">>> API is healthy"
     docker compose -f "$COMPOSE_FILE" ps
     docker image prune -f
