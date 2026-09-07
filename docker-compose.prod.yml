@@ -12,7 +12,7 @@ name: katisha
 
 services:
   api:
-    image: ghcr.io/etix-enterprise/katisha-server:latest
+    image: ${BACKEND_IMAGE:-ghcr.io/etix-enterprise/katisha-server:latest}
     container_name: katisha-api
     restart: unless-stopped
     ports:

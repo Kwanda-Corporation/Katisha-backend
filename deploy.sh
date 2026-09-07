@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 COMPOSE_FILE="docker-compose.prod.yml"
+export BACKEND_IMAGE="${BACKEND_IMAGE:-}"
 
 echo ">>> Pulling latest image"
 docker compose -f "$COMPOSE_FILE" pull
