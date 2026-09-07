@@ -4,7 +4,7 @@
 # Setup on the server:
 #   1. docker compose -f docker-compose.prod.yml config -q      # validate
 #   2. Place secrets in a sibling .env.production (created automatically by deploy.yml)
-#
+# 
 # Usage (typically done by the deploy workflow):
 #   docker compose -f docker-compose.prod.yml pull
 #   docker compose -f docker-compose.prod.yml up -d
@@ -12,7 +12,7 @@ name: katisha
 
 services:
   api:
-    image: ghcr.io/ally-keyz/katisha-server:latest
+    image: ghcr.io/etix-enterprise/katisha-server:latest
     container_name: katisha-api
     restart: unless-stopped
     ports:
