@@ -27,7 +27,7 @@ services:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/health"]
       interval: 30s
       timeout: 5s
-      retries: 3
+      retries: 3 
       start_period: 40s
 
   # Optional: self-hosted MongoDB on the same box. Point .env.production's
