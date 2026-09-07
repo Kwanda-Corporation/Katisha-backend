@@ -4,7 +4,7 @@
 name: Seed database
 
 on:
-  workflow_dispatch:
+  workflow_dispatch: 
 
 concurrency:
   group: deploy
