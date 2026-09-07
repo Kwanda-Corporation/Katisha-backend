@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import {
   createBooking, createGuestBooking, getUserBookings, getAgencyBookings, getBooking,
-  trackBooking, confirmBooking, rejectBooking, cancelBooking,
+  trackBooking, trackBookingStatus, confirmBooking, rejectBooking, cancelBooking,
   issueBooking,
   viewTicket, verifyTicket,
   getAgentBookings, getPickupAgentBookings,
@@ -23,6 +23,7 @@ router.get('/payment-config', getPaymentConfig);
 // Authenticated routes
 router.post('/', authenticate, createBooking);
 router.get('/track/:referenceCode', sanitizeReferenceCode, trackBooking);
+router.get('/track/:referenceCode/status', sanitizeReferenceCode, trackBookingStatus);
 router.get('/verify/:referenceCode', sanitizeReferenceCode, verifyTicket);
 router.get('/taken-seats', getTakenSeats);
 

@@ -58,3 +58,24 @@ export function emitToAgency(agencyId: string, event: string, data: any) {
 export function emitToUser(userId: string, event: string, data: any) {
   if (io) io.to(`user:${userId}`).emit(event, data);
 }
+
+/**
+ * Emit both `booking_status` and `payment:confirmed` / `payment:failed` so
+ * both the web frontend (listens for `booking_status`) and the mobile app
+ * (listens for `payment:confirmed`) receive the update through at least one
+ * channel. The mobile also listens for `booking_status` after its event-name
+ * fix, so this is belt-and-suspenders.
+ */
+export function emitPaymentStatus(userId: string, data: {
+  bookingId: string;
+  referenceCode: string;
+  status: 'confirmed' | 'failed';
+}) {
+  if (!io) return;
+  io.to(`user:${userId}`).emit('booking_status', data);
+  if (data.status === 'confirmed') {
+    io.to(`user:${userId}`).emit('payment:confirmed', data);
+  } else {
+    io.to(`user:${userId}`).emit('payment:failed', data);
+  }
+}
