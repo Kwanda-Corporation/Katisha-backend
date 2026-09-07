@@ -85,7 +85,7 @@ jobs:
           username: ${{ secrets.SSH_USERNAME }}
           password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
           source: "docker-compose.prod.yml,deploy.sh"
-          target: ${{ env.DEPLOY_PATH }}
+          target: ${{ env.DEPLOY_PATH }}  
 
       - name: Write .env.production and deploy
         uses: appleboy/ssh-action@v1.2.0
