@@ -6,17 +6,17 @@ cd "$(dirname "$0")"
 COMPOSE_FILE="docker-compose.prod.yml"
 
 echo ">>> Pulling latest image"
-docker-compose -f "$COMPOSE_FILE" pull
+docker compose -f "$COMPOSE_FILE" pull
 
 echo ">>> Recreating services"
-docker-compose -f "$COMPOSE_FILE" up -d
+docker compose -f "$COMPOSE_FILE" up -d
 
 echo ">>> Waiting for API health"
 for i in $(seq 1 30); do
   # Bypasses the config-file exec bug by checking the container directly via its docker container name
-  if docker exec $(docker-compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
+  if docker exec $(docker compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
     echo ">>> API is healthy"
-    docker-compose -f "$COMPOSE_FILE" ps
+    docker compose -f "$COMPOSE_FILE" ps
     docker image prune -f
     echo ">>> Deploy finished"
     exit 0
@@ -25,5 +25,5 @@ for i in $(seq 1 30); do
 done
 
 echo ">>> API failed the health check — showing recent logs"
-docker-compose -f "$COMPOSE_FILE" logs --tail=80 api
+docker compose -f "$COMPOSE_FILE" logs --tail=80 api
 exit 1
