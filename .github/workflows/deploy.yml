@@ -127,7 +127,7 @@ jobs:
             docker info 2>&1 | grep -i 'Username\|Registry\|Server' || true
 
             echo ">>> Compose config dump:"
-            docker compose -f "$COMPOSE_FILE" config 2>&1 || true
+            docker compose -f "docker-compose.prod.yml" config 2>&1 || true
 
             if [ -n "${PROD_ENV:-}" ]; then
               printf '%s' "$PROD_ENV" | base64 --decode > .env.production
