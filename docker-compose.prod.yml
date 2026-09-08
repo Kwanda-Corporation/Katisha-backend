@@ -5,7 +5,7 @@ name: katisha
 
 services:
   api:
-    image: ${BACKEND_IMAGE:-ghcr.io/kwanda-corporation/katisha-backend:latest}
+    image: ${BACKEND_IMAGE:-docker.io/ashraftuyubahe001160/katisha-backend:latest}
     container_name: katisha-api
     restart: unless-stopped
     ports:
