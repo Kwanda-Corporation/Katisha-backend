@@ -32,7 +32,7 @@ jobs:
   build-and-push:
     runs-on: ubuntu-latest
     outputs:
-      image: ${{ steps.image.outputs.name }}
+      image: ${{ steps.full-image.outputs.image }}
     steps:
       - uses: actions/checkout@v4
 
@@ -110,14 +110,46 @@ jobs:
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
+            echo "========================================="
+            echo ">>> BACKEND DEPLOY START"
+            echo ">>> HOST=$(hostname)"
+            echo ">>> DATE=$(date -Is)"
+            echo ">>> WHOAMI=$(whoami)"
+            echo ">>> DEPLOY_PATH=$DEPLOY_PATH"
+            echo ">>> GHCR_USERNAME=$GHCR_USERNAME"
+            echo ">>> BACKEND_IMAGE=$BACKEND_IMAGE"
+            echo ">>> DOCKER_VERSION=$(docker --version)"
+            echo ">>> COMPOSE_VERSION=$(docker compose version || echo 'compose plugin missing')"
+            echo ">>> GHCR_PAT length=${#GHCR_PAT}"
+            echo "========================================="
+
+            echo ">>> Pre-login docker info:"
+            docker info 2>&1 | grep -i 'Username\|Registry\|Server' || true
+
+            echo ">>> Compose config dump:"
+            docker compose -f "$COMPOSE_FILE" config 2>&1 || true
+
             if [ -n "${PROD_ENV:-}" ]; then
               printf '%s' "$PROD_ENV" | base64 --decode > .env.production
               chmod 600 .env.production
+              echo ">>> .env.production written"
+            else
+              echo ">>> No PROD_ENV provided"
             fi
+
             # Authenticate to GHCR when the image is private (skip for public repos).
             if [ -n "${GHCR_PAT:-}" ]; then
+              echo ">>> Attempting docker logout (clean slate)..."
+              echo "$GHCR_PAT" | docker logout ghcr.io || true
+              echo ">>> Attempting docker login..."
               echo "$GHCR_PAT" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin
+              echo ">>> GHCR login exit: $?"
+              echo ">>> Post-login docker info:"
+              docker info 2>&1 | grep -i 'Username\|Registry\|Server' || true
+            else
+              echo ">>> No GHCR_PAT provided, skipping docker login"
             fi
+            echo "========================================="
             export BACKEND_IMAGE="${BACKEND_IMAGE}"
             chmod +x deploy.sh
             bash deploy.sh

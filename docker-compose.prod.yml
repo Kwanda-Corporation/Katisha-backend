@@ -1,18 +1,11 @@
 # Production deployment stack — used on the VPS by the CD pipeline.
 # The image is built in CI and pushed to GHCR; this file only pulls & runs it.
-#
-# Setup on the server:
-#   1. docker compose -f docker-compose.prod.yml config -q      # validate
-#   2. Place secrets in a sibling .env.production (created automatically by deploy.yml)
-# 
-# Usage (typically done by the deploy workflow):
-#   docker compose -f docker-compose.prod.yml pull
-#   docker compose -f docker-compose.prod.yml up -d
+
 name: katisha
 
 services:
   api:
-    image: ${BACKEND_IMAGE:-ghcr.io/etix-enterprise/katisha-server:latest}
+    image: ${BACKEND_IMAGE:-ghcr.io/kwanda-corporation/katisha-backend:latest}
     container_name: katisha-api
     restart: unless-stopped
     ports:
@@ -27,12 +20,10 @@ services:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/health"]
       interval: 30s
       timeout: 5s
-      retries: 3 
+      retries: 3
       start_period: 40s
 
-  # Optional: self-hosted MongoDB on the same box. Point .env.production's
-  # MONGODB_URI at mongodb://mongodb:27017/vuduka and uncomment to use it.
-  # Prefer a managed/backed-up database (e.g. Atlas) for production data.
+  # Optional: self-hosted MongoDB on the same box.
   # mongodb:
   #   image: mongo:7
   #   container_name: katisha-mongodb

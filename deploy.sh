@@ -6,8 +6,26 @@ cd "$(dirname "$0")"
 COMPOSE_FILE="docker-compose.prod.yml"
 export BACKEND_IMAGE="${BACKEND_IMAGE:-}"
 
+echo "========================================="
+echo ">>> BACKEND DEPLOY START"
+echo ">>> HOST=$(hostname)"
+echo ">>> DATE=$(date -Is)"
+echo ">>> BACKEND_IMAGE=${BACKEND_IMAGE:-<unset>}"
+echo ">>> COMPOSE_FILE=$COMPOSE_FILE"
+echo ">>> DOCKER_VERSION=$(docker --version)"
+echo ">>> COMPOSE_VERSION=$(docker compose version || echo 'compose plugin missing')"
+echo ">>> WHOAMI=$(whoami)"
+echo ">>> PWD=$(pwd)"
+echo "========================================="
+
+echo ">>> GHCR login check:"
+docker info 2>&1 | grep -i 'Username\|Registry' || true
+
 echo ">>> Pulling latest image"
-docker compose -f "$COMPOSE_FILE" pull
+docker compose -f "$COMPOSE_FILE" pull || {
+  echo ">>> ERROR: docker compose pull failed — trying docker-compose fallback"
+  docker-compose -f "$COMPOSE_FILE" pull
+}
 
 echo ">>> Recreating services"
 docker compose -f "$COMPOSE_FILE" up -d
