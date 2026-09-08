@@ -75,15 +75,16 @@ export async function getSitemap(_req: Request, res: Response) {
     const seenRoutes = new Set<string>();
     const routeEntries: string[] = [];
     for (const r of routes) {
-      const add = (dest: string) => {
-        const key = `${slugify(r.origin)}-to-${slugify(dest)}`;
-        if (seenRoutes.has(key)) return;
-        seenRoutes.add(key);
-        const lastmod = r.updatedAt ? new Date(r.updatedAt).toISOString().slice(0, 10) : now;
-        routeEntries.push(urlTag(`${BASE_URL}/bus/${key}`, lastmod));
-      };
-      if (r.destination) add(r.destination);
-      if (r.via && r.via.trim()) add(r.via);
+      // Only the destination page is canonical per route. Via-town variants
+      // (e.g. /bus/kigali-to-gatuna) are near-duplicates that live on the
+      // destination page and are redirected there client-side, so they must
+      // not appear in the sitemap.
+      if (!r.destination) continue;
+      const key = `${slugify(r.origin)}-to-${slugify(r.destination)}`;
+      if (seenRoutes.has(key)) continue;
+      seenRoutes.add(key);
+      const lastmod = r.updatedAt ? new Date(r.updatedAt).toISOString().slice(0, 10) : now;
+      routeEntries.push(urlTag(`${BASE_URL}/bus/${key}`, lastmod));
     }
     urls.push(...routeEntries);
 
