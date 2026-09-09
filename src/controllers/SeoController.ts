@@ -22,32 +22,15 @@ function urlTag(loc: string, lastmod?: string): string {
   return `  <url>\n    <loc>${xmlEscape(loc)}</loc>${lastmod ? `\n    <lastmod>${lastmod}</lastmod>` : ''}\n    <changefreq>weekly</changefreq>\n    <priority>0.8</priority>\n  </url>`;
 }
 
-const LANGS = [
-  { hreflang: 'rw', code: 'kin' },
-  { hreflang: 'sw', code: 'sw' },
-  { hreflang: 'fr', code: 'fr' },
-];
-
-function hreflangTag(baseUrl: string, path: string): string {
-  const lines = [
-    `    <xhtml:link rel="alternate" hreflang="en" href="${baseUrl}${path}" />`,
-  ];
-  for (const l of LANGS) {
-    lines.push(`    <xhtml:link rel="alternate" hreflang="${l.hreflang}" href="${baseUrl}${path}?lang=${l.code}" />`);
-  }
-  return lines.join('\n');
-}
-
-function staticUrlTag(baseUrl: string, path: string, lastmod: string, priority: string, freq: string, withHreflang = false): string {
+function staticUrlTag(baseUrl: string, path: string, lastmod: string, priority: string, freq: string): string {
   return [
     '  <url>',
     `    <loc>${baseUrl}${path}</loc>`,
     `    <lastmod>${lastmod}</lastmod>`,
     `    <changefreq>${freq}</changefreq>`,
     `    <priority>${priority}</priority>`,
-    withHreflang ? hreflangTag(baseUrl, path) : '',
     '  </url>',
-  ].filter(Boolean).join('\n');
+  ].join('\n');
 }
 
 export async function getSitemap(_req: Request, res: Response) {
@@ -62,14 +45,16 @@ export async function getSitemap(_req: Request, res: Response) {
     const urls: string[] = [];
     const now = new Date().toISOString().slice(0, 10);
 
-    const staticPages: { loc: string; priority: string; freq: string; hreflang?: boolean }[] = [
-      { loc: '/', priority: '1.0', freq: 'weekly', hreflang: true },
+    const staticPages: { loc: string; priority: string; freq: string }[] = [
+      { loc: '/', priority: '1.0', freq: 'weekly' },
       { loc: '/welcome', priority: '0.9', freq: 'monthly' },
-      { loc: '/book', priority: '0.9', freq: 'daily', hreflang: true },
-      { loc: '/guide', priority: '0.7', freq: 'weekly', hreflang: true },
+      { loc: '/book', priority: '0.9', freq: 'daily' },
+      { loc: '/guide', priority: '0.7', freq: 'weekly' },
+      { loc: '/bus/rwanda', priority: '0.8', freq: 'weekly' },
+      { loc: '/bus/east-africa', priority: '0.8', freq: 'weekly' },
     ];
     for (const p of staticPages) {
-      urls.push(staticUrlTag(BASE_URL, p.loc, now, p.priority, p.freq, p.hreflang));
+      urls.push(staticUrlTag(BASE_URL, p.loc, now, p.priority, p.freq));
     }
 
     const seenRoutes = new Set<string>();
@@ -93,7 +78,7 @@ export async function getSitemap(_req: Request, res: Response) {
       urls.push(urlTag(`${BASE_URL}/agency/${a._id}/${slugify(a.name)}`, lastmod));
     }
 
-    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">\n${urls.join('\n')}\n</urlset>`;
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>`;
 
     res.setHeader('Content-Type', 'application/xml; charset=utf-8');
     return res.send(xml);
