@@ -96,7 +96,7 @@ jobs:
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
           password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
-          source: "docker-compose.prod.yml,deploy.sh"
+          source: "docker-compose.prod.yml,deploy.sh,seed-mongo.sh,katisha-db-export.json"
           target: ${{ env.DEPLOY_PATH }}  
 
       - name: Write .env.production and deploy
