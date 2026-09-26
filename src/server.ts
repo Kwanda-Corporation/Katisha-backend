@@ -20,6 +20,7 @@ import { optionalAuthForUploads } from './middlewares/uploadAuth';
 
 
 const app = express();
+app.set('trust proxy', 1); // Trust the first proxy (Nginx) for express-rate-limit
 const httpServer = createServer(app);
 
 app.use(helmet({
