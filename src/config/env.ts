@@ -41,7 +41,7 @@ export const env = {
   jwtExpiry: process.env.JWT_EXPIRY || '24h',
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_REFRESH_SECRET is required in production'); })() : 'dev-refresh-secret-do-not-use-in-production'),
   jwtRefreshExpiry: process.env.JWT_REFRESH_EXPIRY || '30d',
-  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  corsOrigin: 'https://katisha.today,http://katisha.today,https://api.katisha.today,http://102.202.208.146:5002,http://localhost:5173',
   paymentEnv: process.env.PAYMENT_ENV || 'sandbox',
   pawapay: {
     sandboxToken: process.env.PAWAPAY_SANDBOX_TOKEN || '',
