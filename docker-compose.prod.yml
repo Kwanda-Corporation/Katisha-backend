@@ -1,5 +1,11 @@
 # Production deployment stack — used on the VPS by the CD pipeline.
-# The image is built in CI and pushed to GHCR; this file only pulls & runs it.
+# The image is built in CI and pushed to Docker Hub; this file only pulls & runs it.
+#
+# SECURITY: Mongo must NOT be published on 0.0.0.0:27017. An open unauthenticated
+# Mongo port previously led to a ransomware wipe (READ_ME_TO_RECOVER_YOUR_DATA).
+# The API reaches Mongo only over the internal Docker network.
+# Require /opt/katisha/.env with MONGO_ROOT_USER and MONGO_ROOT_PASSWORD for
+# compose variable substitution (also set the same keys in .env.production).
 
 name: katisha
 
@@ -8,19 +14,28 @@ services:
     image: mongo:7
     container_name: katisha-mongodb
     restart: unless-stopped
-    ports:
-      - "0.0.0.0:27017:27017"
+    env_file:
+      - .env.production
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USER:-katisha}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:?Set MONGO_ROOT_PASSWORD in /opt/katisha/.env}
+      MONGO_INITDB_DATABASE: katisha
+    # Host bind mount — survives container recreate / image pull.
+    # NEVER run `docker compose down -v`.
     volumes:
-      - mongo-data:/data/db
+      - /opt/katisha/data/mongo:/data/db
     healthcheck:
-      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      test:
+        [
+          "CMD-SHELL",
+          "mongosh --quiet -u \"$$MONGO_INITDB_ROOT_USERNAME\" -p \"$$MONGO_INITDB_ROOT_PASSWORD\" --authenticationDatabase admin --eval \"db.adminCommand('ping').ok\"",
+        ]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 20s
 
-  # One-shot seed container: imports the JSON dump into MongoDB on first deploy.
-  # It exits immediately after seeding; Docker restarts it only if it crashes.
+  # One-shot seeder — imports katisha-db-export.json; skips non-empty collections.
   mongo-seed:
     image: mongo:7
     container_name: katisha-mongo-seed
@@ -33,7 +48,7 @@ services:
       - ./seed-mongo.sh:/seed/seed-mongo.sh:ro
     entrypoint: ["bash", "/seed/seed-mongo.sh"]
     environment:
-      MONGO_URI: "mongodb://mongodb:27017/katisha"
+      MONGO_URI: "mongodb://${MONGO_ROOT_USER:-katisha}:${MONGO_ROOT_PASSWORD}@mongodb:27017/katisha?authSource=admin"
 
   api:
     image: ${BACKEND_IMAGE:-docker.io/ashraftuyubahe001160/katisha-backend:latest}
@@ -45,8 +60,7 @@ services:
       - .env.production
     environment:
       NODE_ENV: production
-      # Hardcoded self-hosted MongoDB connection string — no Atlas needed.
-      MONGODB_URI: "mongodb://mongodb:27017/katisha"
+      MONGODB_URI: "mongodb://${MONGO_ROOT_USER:-katisha}:${MONGO_ROOT_PASSWORD}@mongodb:27017/katisha?authSource=admin"
     volumes:
       - uploads:/app/uploads
     depends_on:
@@ -61,4 +75,4 @@ services:
 
 volumes:
   uploads:
-  mongo-data:
+  # mongo data lives on the host at /opt/katisha/data/mongo (bind mount above)
