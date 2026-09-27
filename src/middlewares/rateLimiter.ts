@@ -32,7 +32,7 @@ export const forgotPasswordLimiter = isTest ? noopLimiter : rateLimit({
 
 export const sitemapRateLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 60 * 60 * 1000,
-  max: 10,
+  max: 100,
   message: { success: false, message: 'Too many sitemap requests. Try again later.' },
   standardHeaders: true,
   legacyHeaders: false,
