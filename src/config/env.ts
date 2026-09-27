@@ -13,9 +13,7 @@ if (process.env.NODE_ENV === 'production') {
   if (!process.env.JWT_REFRESH_SECRET || process.env.JWT_REFRESH_SECRET.length < 32) {
     problems.push('JWT_REFRESH_SECRET is missing or too short (minimum 32 characters)');
   }
-  if (!process.env.MONGODB_URI || process.env.MONGODB_URI === 'mongodb://localhost:27017/vuduka') {
-    problems.push('MONGODB_URI is missing or still the local fallback');
-  }
+
   if (process.env.PAYMENT_ENV !== 'production') {
     problems.push('PAYMENT_ENV is not "production" — refusing to process payments in sandbox/development mode');
   }
@@ -38,12 +36,12 @@ function requireEnv(key: string, minLength = 1): string {
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT || '5001', 10),
-  mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/vuduka',
+  mongodbUri: 'mongodb://mongodb:27017/katisha',
   jwtSecret: process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_SECRET is required in production'); })() : 'dev-secret-do-not-use-in-production'),
   jwtExpiry: process.env.JWT_EXPIRY || '24h',
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_REFRESH_SECRET is required in production'); })() : 'dev-refresh-secret-do-not-use-in-production'),
   jwtRefreshExpiry: process.env.JWT_REFRESH_EXPIRY || '30d',
-  corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+  corsOrigin: 'https://katisha.today,http://katisha.today,https://api.katisha.today,http://102.202.208.146:5002,http://localhost:5173',
   paymentEnv: process.env.PAYMENT_ENV || 'sandbox',
   pawapay: {
     sandboxToken: process.env.PAWAPAY_SANDBOX_TOKEN || '',

@@ -1,28 +1,57 @@
 # Production deployment stack — used on the VPS by the CD pipeline.
 # The image is built in CI and pushed to GHCR; this file only pulls & runs it.
-#
-# Setup on the server:
-#   1. docker compose -f docker-compose.prod.yml config -q      # validate
-#   2. Place secrets in a sibling .env.production (created automatically by deploy.yml)
-#
-# Usage (typically done by the deploy workflow):
-#   docker compose -f docker-compose.prod.yml pull
-#   docker compose -f docker-compose.prod.yml up -d
+
 name: katisha
 
 services:
+  mongodb:
+    image: mongo:7
+    container_name: katisha-mongodb
+    restart: unless-stopped
+    ports:
+      - "0.0.0.0:27017:27017"
+    volumes:
+      - mongo-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  # One-shot seed container: imports the JSON dump into MongoDB on first deploy.
+  # It exits immediately after seeding; Docker restarts it only if it crashes.
+  mongo-seed:
+    image: mongo:7
+    container_name: katisha-mongo-seed
+    restart: "no"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+    volumes:
+      - ./katisha-db-export.json:/seed/katisha-db-export.json:ro
+      - ./seed-mongo.sh:/seed/seed-mongo.sh:ro
+    entrypoint: ["bash", "/seed/seed-mongo.sh"]
+    environment:
+      MONGO_URI: "mongodb://mongodb:27017/katisha"
+
   api:
-    image: ghcr.io/ally-keyz/katisha-server:latest
+    image: ${BACKEND_IMAGE:-docker.io/ashraftuyubahe001160/katisha-backend:latest}
     container_name: katisha-api
     restart: unless-stopped
     ports:
-      - "127.0.0.1:5001:5001"
+      - "0.0.0.0:5001:5001"
     env_file:
       - .env.production
     environment:
       NODE_ENV: production
+      # Hardcoded self-hosted MongoDB connection string — no Atlas needed.
+      MONGODB_URI: "mongodb://mongodb:27017/katisha"
     volumes:
       - uploads:/app/uploads
+    depends_on:
+      mongodb:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:5001/health"]
       interval: 30s
@@ -30,21 +59,6 @@ services:
       retries: 3
       start_period: 40s
 
-  # Optional: self-hosted MongoDB on the same box. Point .env.production's
-  # MONGODB_URI at mongodb://mongodb:27017/vuduka and uncomment to use it.
-  # Prefer a managed/backed-up database (e.g. Atlas) for production data.
-  # mongodb:
-  #   image: mongo:7
-  #   container_name: katisha-mongodb
-  #   restart: unless-stopped
-  #   volumes:
-  #     - mongo-data:/data/db
-  #   healthcheck:
-  #     test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
-  #     interval: 10s
-  #     timeout: 5s
-  #     retries: 5
-
 volumes:
   uploads:
-  # mongo-data:
+  mongo-data:

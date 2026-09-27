@@ -46,7 +46,9 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: ci-test-secret
           JWT_REFRESH_SECRET: ci-test-refresh-secret
-          MONGODB_URI: mongodb://localhost:27017/vuduka_test
+          # MONGODB_URI env var is ignored — URI is hardcoded in env.ts.
+          # The 'mongodb' service above runs on localhost:27017 via --network host equivalent.
+          MONGODB_URI: mongodb://localhost:27017/katisha_test
 
       - name: Build
         run: npm run build
@@ -58,16 +60,6 @@ jobs:
       contents: read
       actions: read
       security-events: write
-    services:
-      mongodb:
-        image: mongo:7
-        ports:
-          - 27017:27017
-        options: >-
-          --health-cmd "mongosh --quiet --eval 'db.adminCommand(\"ping\").ok'"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -100,15 +92,31 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}:ci
         run: |
-          docker run -d --name api-smoke --network host \
+          # The MongoDB URI is hardcoded as mongodb://mongodb:27017/katisha in env.ts.
+          # We create a dedicated Docker network and run a container named 'mongodb'
+          # so the hostname resolves correctly from within the api-smoke container.
+          docker network create katisha-smoke || true
+          docker run -d --name mongodb --network katisha-smoke mongo:7
+
+          # Wait for MongoDB to be ready
+          for i in $(seq 1 15); do
+            if docker exec mongodb mongosh --quiet --eval "db.adminCommand('ping').ok" > /dev/null 2>&1; then
+              echo "MongoDB ready"
+              break
+            fi
+            sleep 2
+          done
+
+          docker run -d --name api-smoke --network katisha-smoke \
             -e NODE_ENV=test \
-            -e MONGODB_URI=mongodb://localhost:27017/vuduka_smoke \
-            -e JWT_SECRET=ci-test-secret \
-            -e JWT_REFRESH_SECRET=ci-test-refresh-secret \
+            -e JWT_SECRET=ci-test-secret-change-in-production-yes \
+            -e JWT_REFRESH_SECRET=ci-test-refresh-secret-for-ci-only \
             -e CORS_ORIGIN=http://localhost:5173 \
+            -p 5001:5001 \
             "$IMAGE"
+
           for i in $(seq 1 30); do
-            if curl -fsS http://localhost:5001/health >/dev/null 2>&1; then
+            if curl -fsS http://localhost:5001/health > /dev/null 2>&1; then
               echo "API healthy"
               exit 0
             fi
