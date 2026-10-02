@@ -1,7 +1,10 @@
+import crypto from 'crypto';
+import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import Booking from '../models/Booking';
 import PayoutBatch from '../models/PayoutBatch';
-import SystemSetting from '../models/SystemSetting';
+import AuditLog from '../models/AuditLog';
+import { env } from '../config/env';
 import { paymentService } from './PaymentService';
 
 export interface PayoutRunResult {
@@ -14,170 +17,297 @@ export interface PayoutRunResult {
   balanceBefore?: number | null;
   balanceAfter?: number | null;
   measuredFee?: number;
+  /** Bookings the admin ticked that are not payable. Nothing was sent. */
+  rejectedBookingIds?: string[];
 }
 
-async function getPayoutConfig(): Promise<{ phone: string; method: 'mom' }> {
-  const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
-  return {
-    phone: ((phoneSetting?.value as string) || '').trim(),
-    method: 'mom',
-  };
+/** Bookings are only payable once the money is in and the trip is live. */
+const PAYABLE_BOOKING_FILTER = {
+  payoutStatus: 'pending_disbursement',
+  paymentStatus: 'paid',
+  status: { $in: ['confirmed', 'issued'] },
+} as const;
+
+/** Upper bound on one payout, to keep the request and the pawaPay call sane. */
+const MAX_BOOKINGS_PER_PAYOUT = 500;
+
+export function normalizePayoutPhone(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const clean = input.trim().replace(/[\s()-]/g, '');
+  return /^\+?[0-9]{9,15}$/.test(clean) ? clean : null;
 }
 
 /**
- * Nightly aggregation step (00:00 CAT):
- *  1. Gather every paid booking still marked `pending_disbursement`.
- *  2. Sum the agency money owed (agencyAmount — the service fee is NOT included).
- *  3. Check the pawaPay wallet balance first.
- *  4. Dispatch ONE single payout to the admin-configured phone number.
- *  5. Mark all processed bookings `disbursed`.
- *  6. Record the batch + balance before/after for accounting.
+ * Constant-time comparison against the configured payout PIN.
+ *
+ * This is the only thing standing between a hijacked admin session and a real
+ * disbursement, so it must not leak the PIN through response timing or through
+ * a `===` short-circuit. Returns false when no PIN is configured, which makes
+ * an unconfigured deployment fail closed rather than pay out.
  */
-export async function runDailyPayout(): Promise<PayoutRunResult> {
-  try {
-    const config = await getPayoutConfig();
-    if (!config.phone) {
-      return { ran: false, reason: 'No payout phone configured (system_payout_phone)' };
-    }
+export function verifyPayoutPin(pin: unknown): boolean {
+  const expected = env.payoutPin;
+  if (!expected) return false;
+  if (typeof pin !== 'string' || pin.length !== expected.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(pin, 'utf8'), Buffer.from(expected, 'utf8'));
+}
 
-    const pending = await Booking.find({
-      payoutStatus: 'pending_disbursement',
-      paymentStatus: 'paid',
-      status: { $in: ['confirmed', 'issued'] },
-    })
-      .select('_id payoutAmount agencyAmount referenceCode')
-      .lean();
+export function isPayoutConfigured(): boolean {
+  return Boolean(env.payoutPin);
+}
 
-    if (!pending.length) {
-      return { ran: false, reason: 'No pending disbursements' };
-    }
+/** Pending disbursements an admin can tick, newest first. */
+export async function listPayableBookings(limit = 200) {
+  return Booking.find(PAYABLE_BOOKING_FILTER)
+    .select('_id referenceCode travelDate seats payoutAmount agencyAmount agency createdAt')
+    .sort({ createdAt: -1 })
+    .limit(Math.min(limit, MAX_BOOKINGS_PER_PAYOUT))
+    .populate('agency', 'name')
+    .lean();
+}
 
-    const totalAmount = Math.round(
-      pending.reduce((sum, b) => sum + (Number(b.payoutAmount) || 0), 0)
-    );
-    if (totalAmount <= 0) {
-      return { ran: false, reason: 'Pending bookings have zero payout amount' };
-    }
+export interface ManualPayoutInput {
+  bookingIds: string[];
+  phoneNumber: string;
+  requestedBy: mongoose.Types.ObjectId;
+  requestedByLabel?: string;
+  ip?: string;
+  userAgent?: string;
+}
 
-    const balanceBefore = await paymentService.getWalletBalance('RWA');
-    if (balanceBefore !== null && balanceBefore < totalAmount) {
-      await PayoutBatch.create({
-        batchId: uuidv4(),
-        totalAmount,
-        bookingCount: pending.length,
-        bookingIds: pending.map((b) => b._id),
-        phoneNumber: config.phone,
-        method: config.method,
-        payoutId: `SKIPPED-${Date.now()}`,
-        status: 'skipped',
-        balanceBefore,
-        error: `Insufficient balance (${balanceBefore} RWF) for ${totalAmount} RWF owed`,
-      });
-      return {
-        ran: false,
-        reason: `Insufficient balance (${balanceBefore} RWF) for ${totalAmount} RWF owed`,
-        bookingCount: pending.length,
-        totalAmount,
-        balanceBefore,
-      };
-    }
+/**
+ * Pay out exactly the bookings the admin selected, to the phone number they
+ * typed, for the amount those bookings actually owe.
+ *
+ * Deliberately NOT a "pay everything pending" sweep: the caller must name the
+ * bookings, and a booking that has already been disbursed (or is not payable)
+ * aborts the whole payout rather than being silently dropped. Silent drops are
+ * how agencies end up paid twice or not at all with no trace.
+ */
+export async function createManualPayout(input: ManualPayoutInput): Promise<PayoutRunResult> {
+  const phone = normalizePayoutPhone(input.phoneNumber);
+  if (!phone) {
+    return { ran: false, reason: 'A valid payout phone number is required' };
+  }
 
+  const uniqueIds = [...new Set((input.bookingIds || []).map(String))];
+  if (uniqueIds.length === 0) {
+    return { ran: false, reason: 'Select at least one booking to pay out' };
+  }
+  if (uniqueIds.length > MAX_BOOKINGS_PER_PAYOUT) {
+    return { ran: false, reason: `Too many bookings selected (max ${MAX_BOOKINGS_PER_PAYOUT})` };
+  }
+  if (uniqueIds.some((id) => !mongoose.Types.ObjectId.isValid(id))) {
+    return { ran: false, reason: 'One or more selected bookings are invalid' };
+  }
+  const objectIds = uniqueIds.map((id) => new mongoose.Types.ObjectId(id));
+
+  const selected = await Booking.find({ _id: { $in: objectIds } })
+    .select('_id referenceCode payoutStatus paymentStatus status payoutAmount')
+    .lean();
+
+  const payable = selected.filter((b) =>
+    b.payoutStatus === PAYABLE_BOOKING_FILTER.payoutStatus &&
+    b.paymentStatus === PAYABLE_BOOKING_FILTER.paymentStatus &&
+    PAYABLE_BOOKING_FILTER.status.$in.includes(b.status as any),
+  );
+  const payableIds = new Set(payable.map((b) => String(b._id)));
+
+  if (payable.length !== objectIds.length) {
+    const rejected = objectIds.filter((id) => !payableIds.has(String(id))).map(String);
+    return {
+      ran: false,
+      reason: 'Some selected bookings are not payable (already paid out, unpaid, or not confirmed). Nothing was sent.',
+      bookingCount: objectIds.length,
+      rejectedBookingIds: rejected,
+    };
+  }
+
+  const totalAmount = Math.round(payable.reduce((sum, b) => sum + (Number(b.payoutAmount) || 0), 0));
+  if (totalAmount <= 0) {
+    return { ran: false, reason: 'Selected bookings have a zero payout amount', bookingCount: payable.length };
+  }
+
+  const balanceBefore = await paymentService.getWalletBalance('RWA');
+  if (balanceBefore !== null && balanceBefore < totalAmount) {
     const batchId = uuidv4();
-    try {
-      const { payoutId } = await paymentService.initiateBatchPayout({
-        amount: totalAmount,
-        currency: 'RWF',
-        phoneNumber: config.phone,
-        method: config.method,
-        batchId,
-        bookingCount: pending.length,
-      });
+    await PayoutBatch.create({
+      batchId,
+      totalAmount,
+      bookingCount: payable.length,
+      bookingIds: objectIds,
+      phoneNumber: phone,
+      method: 'mom',
+      payoutId: `SKIPPED-${Date.now()}`,
+      status: 'skipped',
+      requestedBy: input.requestedBy,
+      requestedByLabel: input.requestedByLabel,
+      balanceBefore,
+      error: `Insufficient balance (${balanceBefore} RWF) for ${totalAmount} RWF owed`,
+    });
+    return {
+      ran: false,
+      reason: `Insufficient balance (${balanceBefore} RWF) for ${totalAmount} RWF owed`,
+      batchId,
+      bookingCount: payable.length,
+      totalAmount,
+      balanceBefore,
+    };
+  }
 
-      const bookingIds = pending.map((b) => b._id);
-      await Booking.updateMany(
-        { _id: { $in: bookingIds } },
-        {
-          $set: {
-            payoutStatus: 'disbursed',
-            payoutBatchId: batchId,
-            disbursedAt: new Date(),
-          },
-        }
-      );
+  // Write the intent before touching pawaPay. If the process dies between here
+  // and the provider call, the row is still there for the reconciler/audit.
+  const batchId = uuidv4();
+  const record = await PayoutBatch.create({
+    batchId,
+    totalAmount,
+    bookingCount: payable.length,
+    bookingIds: objectIds,
+    phoneNumber: phone,
+    method: 'mom',
+    payoutId: `PROCESSING-${Date.now()}`,
+    status: 'processing',
+    requestedBy: input.requestedBy,
+    requestedByLabel: input.requestedByLabel,
+    balanceBefore,
+  });
 
-      const balanceAfter = await paymentService.getWalletBalance('RWA');
-      const measuredFee =
-        balanceBefore != null && balanceAfter != null
-          ? Math.max(0, balanceBefore - balanceAfter - totalAmount)
-          : undefined;
+  try {
+    const { payoutId } = await paymentService.initiateBatchPayout({
+      amount: totalAmount,
+      currency: 'RWF',
+      phoneNumber: phone,
+      method: 'mom',
+      batchId,
+      bookingCount: payable.length,
+    });
 
-      await PayoutBatch.create({
-        batchId,
+    await Booking.updateMany(
+      { _id: { $in: objectIds } },
+      {
+        $set: {
+          payoutStatus: 'disbursed',
+          payoutBatchId: batchId,
+          disbursedAt: new Date(),
+        },
+      }
+    );
+
+    const balanceAfter = await paymentService.getWalletBalance('RWA');
+    await PayoutBatch.updateOne(
+      { _id: record._id },
+      { $set: { payoutId, status: 'submitted', balanceAfter: balanceAfter ?? undefined } }
+    );
+
+    const measuredFee =
+      balanceBefore != null && balanceAfter != null
+        ? Math.max(0, balanceBefore - balanceAfter - totalAmount)
+        : undefined;
+
+    await AuditLog.create({
+      action: 'payout.executed',
+      entityType: 'PayoutBatch',
+      entityId: record._id,
+      actor: input.requestedBy,
+      subject: batchId,
+      after: {
         totalAmount,
-        bookingCount: pending.length,
-        bookingIds,
-        phoneNumber: config.phone,
-        method: config.method,
-        payoutId,
-        status: 'submitted',
+        bookingCount: payable.length,
+        phoneNumber: phone,
+        providerPayoutId: payoutId,
         balanceBefore,
         balanceAfter,
-      });
+      },
+      ip: input.ip,
+      userAgent: input.userAgent,
+    });
 
-      console.log(
-        `[Payout] Batch ${batchId} dispatched: ${pending.length} booking(s), ` +
-          `${totalAmount} RWF → ${config.phone} (payout ${payoutId}). ` +
-          `Balance ${balanceBefore ?? '?'} → ${balanceAfter ?? '?'} RWF. ` +
-          `Single batch payout — one pawaPay fee instead of ${pending.length} separate ones.`
-      );
+    console.log(
+      `[Payout] Manual payout ${batchId} dispatched by ${input.requestedByLabel || input.requestedBy}: ` +
+        `${payable.length} booking(s), ${totalAmount} RWF → ${phone} (payout ${payoutId}).`
+    );
 
-      return {
-        ran: true,
-        batchId,
-        payoutId,
-        bookingCount: pending.length,
-        totalAmount,
-        balanceBefore,
-        balanceAfter,
-        measuredFee,
-      };
-    } catch (error: any) {
-      await PayoutBatch.create({
-        batchId,
-        totalAmount,
-        bookingCount: pending.length,
-        bookingIds: pending.map((b) => b._id),
-        phoneNumber: config.phone,
-        method: config.method,
-        payoutId: `FAILED-${Date.now()}`,
-        status: 'failed',
-        balanceBefore,
-        error: error.message || String(error),
-      });
-      console.error(`[Payout] Batch ${batchId} failed:`, error.message || error);
-      return {
-        ran: false,
-        reason: error.message || 'Payout failed',
-        batchId,
-        bookingCount: pending.length,
-        totalAmount,
-        balanceBefore,
-      };
-    }
+    return {
+      ran: true,
+      batchId,
+      payoutId,
+      bookingCount: payable.length,
+      totalAmount,
+      balanceBefore,
+      balanceAfter,
+      measuredFee,
+    };
   } catch (error: any) {
-    console.error('[Payout] Unexpected error during daily payout:', error);
-    return { ran: false, reason: error.message || 'Unexpected error' };
+    const message = error.message || String(error);
+    await PayoutBatch.updateOne(
+      { _id: record._id },
+      { $set: { status: 'failed', error: message } }
+    );
+    await AuditLog.create({
+      action: 'payout.failed',
+      entityType: 'PayoutBatch',
+      entityId: record._id,
+      actor: input.requestedBy,
+      subject: batchId,
+      after: { totalAmount, bookingCount: payable.length, phoneNumber: phone, error: message },
+      ip: input.ip,
+      userAgent: input.userAgent,
+    });
+    console.error(`[Payout] Manual payout ${batchId} failed:`, message);
+
+    // Bookings stay pending_disbursement: the money never left.
+    return {
+      ran: false,
+      reason: message,
+      batchId,
+      bookingCount: payable.length,
+      totalAmount,
+      balanceBefore,
+    };
   }
 }
 
-/** Re-check recently submitted batches and mark COMPLETED ones as completed. */
+export async function recordFailedPinAttempt(params: {
+  actor: mongoose.Types.ObjectId;
+  actorLabel?: string;
+  bookingCount: number;
+  ip?: string;
+  userAgent?: string;
+}) {
+  await AuditLog.create({
+    action: 'payout.pin_rejected',
+    entityType: 'PayoutBatch',
+    actor: params.actor,
+    subject: params.actorLabel,
+    after: { bookingCount: params.bookingCount },
+    ip: params.ip,
+    userAgent: params.userAgent,
+  });
+  console.warn(
+    `[Payout] Rejected payout: incorrect PIN from ${params.actorLabel || params.actor} ` +
+      `(${params.bookingCount} booking(s), ip ${params.ip || 'unknown'}).`
+  );
+}
+
+/** Re-check recently submitted payouts and mark COMPLETED ones as completed. */
 export async function reconcilePendingBatches() {
-  const recent = await PayoutBatch.find({ status: 'submitted' })
+  const recent = await PayoutBatch.find({ status: { $in: ['submitted', 'processing'] } })
     .sort({ createdAt: -1 })
     .limit(20)
     .lean();
   for (const batch of recent) {
+    // Sandbox/simulated and pre-dispatch ids have nothing to poll.
     if (batch.payoutId.startsWith('SIM-') || batch.payoutId.startsWith('SKIPPED-')) continue;
+    if (batch.payoutId.startsWith('PROCESSING-')) {
+      // The process died before the provider call returned. The bookings were
+      // never marked disbursed, so this is safe to mark failed and retry.
+      await PayoutBatch.updateOne(
+        { _id: batch._id },
+        { $set: { status: 'failed', error: 'Interrupted before pawaPay responded; no funds were sent' } }
+      );
+      console.warn(`[Payout] Batch ${batch.batchId} was interrupted mid-dispatch and has been released for retry.`);
+      continue;
+    }
     const { status } = await paymentService.verifyPayout(batch.payoutId);
     if (status === 'COMPLETED') {
       const settledBalance = await paymentService.getWalletBalance('RWA');
@@ -193,66 +323,27 @@ export async function reconcilePendingBatches() {
   }
 }
 
-/** Milliseconds until the next 00:00 CAT (Rwanda Time = UTC+2, no DST → 22:00 UTC). */
-function msUntilNextMidnightCAT(): number {
-  const now = new Date();
-  const next = new Date(now);
-  next.setUTCHours(22, 0, 0, 0);
-  next.setUTCMinutes(0, 0, 0);
-  if (next.getTime() <= now.getTime()) {
-    next.setUTCDate(next.getUTCDate() + 1);
-  }
-  return next.getTime() - now.getTime();
-}
-
-let payoutTimer: ReturnType<typeof setTimeout> | null = null;
 let reconcileTimer: ReturnType<typeof setInterval> | null = null;
-let payoutRunning = false;
 
-async function runScheduled() {
-  if (payoutRunning) return;
-  payoutRunning = true;
-  try {
-    await runDailyPayout();
-  } catch (error) {
-    console.error('[Payout] Scheduled run error:', error);
-  } finally {
-    payoutRunning = false;
-  }
+/**
+ * Payouts are released manually, but pawaPay settles them asynchronously — so
+ * this still has to poll. It only syncs the status of payouts already sent; it
+ * never moves money on its own.
+ */
+export function startPayoutReconciler() {
+  if (reconcileTimer) return;
+  reconcileTimer = setInterval(async () => {
+    try {
+      await reconcilePendingBatches();
+    } catch (error) {
+      console.error('[Payout] Reconcile error:', error);
+    }
+  }, 60 * 60 * 1000);
+  console.log('[Payout] Manual payouts only. Status reconciler running hourly.');
+  reconcilePendingBatches().catch((e) => console.error('[Payout] Initial reconcile error:', e));
 }
 
-function scheduleNext() {
-  const delay = msUntilNextMidnightCAT();
-  payoutTimer = setTimeout(async () => {
-    await runScheduled();
-    scheduleNext();
-  }, delay);
-}
-
-export function startPayoutScheduler() {
-  if (payoutTimer) return;
-  console.log('[Payout] Daily batch payout scheduled for 00:00 CAT (22:00 UTC) every day.');
-  scheduleNext();
-
-  // Payouts settle asynchronously with pawaPay — poll hourly so batches get
-  // marked completed and balanceAfter (used for cost reporting) is refreshed.
-  if (!reconcileTimer) {
-    reconcileTimer = setInterval(async () => {
-      try {
-        await reconcilePendingBatches();
-      } catch (error) {
-        console.error('[Payout] Reconcile error:', error);
-      }
-    }, 60 * 60 * 1000);
-    reconcilePendingBatches().catch((e) => console.error('[Payout] Initial reconcile error:', e));
-  }
-}
-
-export function stopPayoutScheduler() {
-  if (payoutTimer) {
-    clearTimeout(payoutTimer);
-    payoutTimer = null;
-  }
+export function stopPayoutReconciler() {
   if (reconcileTimer) {
     clearInterval(reconcileTimer);
     reconcileTimer = null;

@@ -45,3 +45,16 @@ export const apiLimiter = isTest ? noopLimiter : rateLimit({
   standardHeaders: true,
   legacyHeaders: false,
 });
+
+/**
+ * Guards the manual payout endpoint. This is not just abuse protection — it is
+ * what makes the payout PIN non-brute-forceable. Failed attempts are counted
+ * (no skipSuccessfulRequests) so a wrong PIN burns budget too.
+ */
+export const payoutLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { success: false, message: 'Too many payout attempts. Locked out for 15 minutes — contact an administrator if this was not you.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});

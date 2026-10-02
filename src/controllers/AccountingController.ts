@@ -1,11 +1,18 @@
 import { Response } from 'express';
+import mongoose from 'mongoose';
 import Booking from '../models/Booking';
 import PayoutBatch from '../models/PayoutBatch';
 import SystemSetting from '../models/SystemSetting';
 import { AuthRequest } from '../middlewares/auth';
 import { sendSuccess, sendError } from '../utils/response';
 import { paymentService } from '../services/PaymentService';
-import { runDailyPayout } from '../services/PayoutService';
+import {
+  createManualPayout,
+  isPayoutConfigured,
+  listPayableBookings,
+  recordFailedPinAttempt,
+  verifyPayoutPin,
+} from '../services/PayoutService';
 import { PAYOUT_FEE, DEPOSIT_FEE_RATE } from '../controllers/BookingController';
 
 async function getPayoutConfig() {
@@ -67,6 +74,8 @@ export async function getPayoutSummary(req: AuthRequest, res: Response) {
 
     return sendSuccess(res, {
       config: { phone: config.phone, method: config.method },
+      payoutMode: 'manual',
+      pinConfigured: isPayoutConfigured(),
       walletBalance: balance,
       pending,
       payoutFeePerPayout: PAYOUT_FEE,
@@ -114,7 +123,7 @@ export async function updatePayoutPhone(req: AuthRequest, res: Response) {
 
     await SystemSetting.findOneAndUpdate(
       { key: 'system_payout_phone' },
-      { value: clean, description: 'Phone number that receives nightly bulk payouts' },
+      { value: clean, description: 'Default phone number prefilled for manual payouts' },
       { upsert: true, new: true }
     );
     await SystemSetting.findOneAndUpdate(
@@ -123,19 +132,87 @@ export async function updatePayoutPhone(req: AuthRequest, res: Response) {
       { upsert: true, new: true }
     );
 
-    return sendSuccess(res, { phone: clean, method: 'mom' }, 'Payout phone updated');
+    return sendSuccess(res, { phone: clean, method: 'mom' }, 'Default payout phone updated');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
 }
 
-export async function runPayoutNow(req: AuthRequest, res: Response) {
+/** The pending-disbursement bookings an admin can select for a payout. */
+export async function getPayableBookings(req: AuthRequest, res: Response) {
   try {
-    const result = await runDailyPayout();
-    if (!result.ran) {
-      return sendSuccess(res, result, result.reason || 'Nothing to pay out');
+    const bookings = await listPayableBookings();
+    return sendSuccess(res, {
+      bookings: bookings.map((b: any) => ({
+        id: String(b._id),
+        referenceCode: b.referenceCode,
+        travelDate: b.travelDate,
+        seats: b.seats,
+        amount: b.payoutAmount,
+        agency: b.agency?.name || null,
+        createdAt: b.createdAt,
+      })),
+      total: Math.round(bookings.reduce((sum: number, b: any) => sum + (Number(b.payoutAmount) || 0), 0)),
+      count: bookings.length,
+    });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Release money for a hand-picked set of bookings to a hand-typed phone number.
+ * Requires the payout PIN; without a correct PIN nothing is dispatched.
+ */
+export async function executeManualPayout(req: AuthRequest, res: Response) {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401);
     }
-    return sendSuccess(res, result, 'Payout batch dispatched');
+    if (!isPayoutConfigured()) {
+      return sendError(res, 'Payouts are disabled: PAYOUT_PIN is not configured on the server', 503);
+    }
+
+    const actor = new mongoose.Types.ObjectId(req.user.userId);
+    const actorLabel = req.user.email || req.user.phone;
+    const { bookingIds, phoneNumber, pin } = req.body || {};
+
+    if (!Array.isArray(bookingIds)) {
+      return sendError(res, 'bookingIds must be an array of booking ids');
+    }
+
+    if (!verifyPayoutPin(pin)) {
+      await recordFailedPinAttempt({
+        actor,
+        actorLabel,
+        bookingCount: bookingIds.length,
+        ip: req.ip,
+        userAgent: req.get('user-agent') || undefined,
+      });
+      return sendError(res, 'Incorrect payout PIN. No money was sent.', 403);
+    }
+
+    const result = await createManualPayout({
+      bookingIds,
+      phoneNumber,
+      requestedBy: actor,
+      requestedByLabel: actorLabel,
+      ip: req.ip,
+      userAgent: req.get('user-agent') || undefined,
+    });
+
+    if (!result.ran) {
+      return sendError(res, result.reason || 'Payout could not be completed', 400, {
+        rejectedBookingIds: result.rejectedBookingIds,
+      });
+    }
+
+    return sendSuccess(
+      res,
+      result,
+      `Paid out ${result.totalAmount} RWF for ${result.bookingCount} booking(s) to ${phoneNumber}`,
+      201,
+    );
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
