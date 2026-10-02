@@ -36,7 +36,7 @@ function requireEnv(key: string, minLength = 1): string {
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT || '5001', 10),
-  mongodbUri: 'mongodb://mongodb:27017/katisha',
+  mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/vuduka',
   jwtSecret: process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_SECRET is required in production'); })() : 'dev-secret-do-not-use-in-production'),
   jwtExpiry: process.env.JWT_EXPIRY || '24h',
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_REFRESH_SECRET is required in production'); })() : 'dev-refresh-secret-do-not-use-in-production'),
