@@ -6,7 +6,7 @@ export interface IUser extends Document {
   password: string;
   name: string;
   phone: string;
-  role: 'user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent';
+  role: 'user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent' | 'promoter';
   language: string;
   isActive: boolean;
   refreshToken?: string;
@@ -32,7 +32,7 @@ const userSchema = new Schema<IUser>(
     password: { type: String, required: true },
     name: { type: String, required: true, trim: true },
     phone: { type: String, trim: true, default: '' },
-    role: { type: String, enum: ['user', 'agency_admin', 'agent', 'system_admin', 'pickup_agent'], default: 'user' },
+    role: { type: String, enum: ['user', 'agency_admin', 'agent', 'system_admin', 'pickup_agent', 'promoter'], default: 'user' },
     language: { type: String, enum: ['en', 'kin', 'fr', 'sw'], default: 'en' },
     isActive: { type: Boolean, default: true },
     refreshToken: { type: String },
