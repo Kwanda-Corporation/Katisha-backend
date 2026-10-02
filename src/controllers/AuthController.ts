@@ -6,6 +6,7 @@ import User from '../models/User';
 import Agency from '../models/Agency';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
 import { sendSuccess, sendError } from '../utils/response';
+import { toAuthUser, effectiveRoles } from '../utils/authUser';
 import { AuthRequest } from '../middlewares/auth';
 import { sendEmail, buildSetupEmail, buildResetEmail } from '../services/EmailService';
 import { env } from '../config/env';
@@ -48,7 +49,7 @@ export async function register(req: Request, res: Response) {
     await user.save();
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      user: toAuthUser(user),
       accessToken,
       refreshToken,
     }, 'Account created successfully', 201);
@@ -136,7 +137,7 @@ export async function googleAuth(req: Request, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
       needsProfile: !user.phone,
@@ -178,7 +179,7 @@ export async function completeProfile(req: AuthRequest, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Profile completed successfully');
@@ -195,8 +196,8 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
       return sendError(res, 'Name, email, and role are required');
     }
 
-    if (!['agency_admin', 'agent', 'pickup_agent'].includes(role)) {
-      return sendError(res, 'Role must be agency_admin, agent, or pickup_agent');
+    if (!['agency_admin', 'agent', 'pickup_agent', 'promoter'].includes(role)) {
+      return sendError(res, 'Role must be agency_admin, agent, pickup_agent, or promoter');
     }
 
     const existing = await User.findOne({ email: email.toLowerCase() });
@@ -219,6 +220,7 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     } else if (role === 'pickup_agent') {
       agency = agencyId || req.user?.agency;
     }
+    // 'promoter' is agency-less by design.
 
     const user = await User.create({
       name,
@@ -238,7 +240,7 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     await sendEmail(email, 'Set up your Katisha account', buildSetupEmail(name, setupUrl));
 
     return sendSuccess(res, {
-      user: { id: user._id, name: user.name, email: user.email, role: user.role },
+      user: { id: user._id, name: user.name, email: user.email, role: user.role, roles: effectiveRoles(user) },
       setupUrl,
       setupToken,
     }, 'User created. Invitation will be sent to their email.', 201);
@@ -307,7 +309,7 @@ export async function setupAccount(req: Request, res: Response) {
     await user.save();
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      user: toAuthUser(user),
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Account setup complete', 201);
@@ -373,7 +375,7 @@ export async function login(req: Request, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Login successful');

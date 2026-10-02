@@ -7,9 +7,36 @@ export interface AuthRequest extends Request {
   user?: {
     userId: string;
     role: string;
+    /** Every role granted to the account; authorization checks this. */
+    roles: string[];
     email?: string;
     phone?: string;
     agency?: string;
+  };
+}
+
+/** Fields the auth middleware needs on every request. */
+const AUTH_SELECT = '_id email phone role roles isActive agency';
+
+/**
+ * Build `req.user` from a freshly-read user document. `roles` is the
+ * authoritative list; it falls back to `[role]` for documents written before
+ * the multi-role backfill ran.
+ */
+function toReqUser(user: any, decoded: any): NonNullable<AuthRequest['user']> {
+  const roles: string[] = Array.isArray(user.roles) && user.roles.length > 0
+    ? user.roles
+    : user.role
+      ? [user.role]
+      : ['user'];
+
+  return {
+    userId: user._id.toString(),
+    role: user.role,
+    roles,
+    email: user.email || decoded.email,
+    phone: user.phone,
+    agency: user.agency?.toString(),
   };
 }
 
@@ -23,18 +50,12 @@ export async function authenticate(req: AuthRequest, res: Response, next: NextFu
     const token = authHeader.split(' ')[1];
     const decoded = verifyAccessToken(token);
 
-    const user = await User.findById(decoded.userId).select('_id email phone role isActive agency');
+    const user = await User.findById(decoded.userId).select(AUTH_SELECT);
     if (!user || !user.isActive) {
       return sendError(res, 'User not found or inactive', 401);
     }
 
-    req.user = {
-      userId: decoded.userId,
-      role: user.role,
-      email: user.email || decoded.email,
-      phone: user.phone,
-      agency: user.agency?.toString(),
-    };
+    req.user = toReqUser(user, decoded);
 
     next();
   } catch (error) {
@@ -52,18 +73,12 @@ export async function optionalAuth(req: AuthRequest, res: Response, next: NextFu
     const token = authHeader.split(' ')[1];
     const decoded = verifyAccessToken(token);
 
-    const user = await User.findById(decoded.userId).select('_id email phone role isActive agency');
+    const user = await User.findById(decoded.userId).select(AUTH_SELECT);
     if (!user || !user.isActive) {
       return next();
     }
 
-    req.user = {
-      userId: decoded.userId,
-      role: user.role,
-      email: user.email || decoded.email,
-      phone: user.phone,
-      agency: user.agency?.toString(),
-    };
+    req.user = toReqUser(user, decoded);
 
     next();
   } catch {
@@ -77,8 +92,17 @@ export function authorize(...roles: string[]) {
       return sendError(res, 'Authentication required', 401);
     }
 
-    if (roles.length > 0 && !roles.includes(req.user.role)) {
-      return sendError(res, 'Insufficient permissions', 403);
+    if (roles.length > 0) {
+      // Accept a match on the legacy single role or anywhere in the array, so
+      // `roles: ['user', 'promoter']` with `role: 'user'` can open promoter
+      // routes.
+      const granted = Array.isArray(req.user.roles) && req.user.roles.length > 0
+        ? req.user.roles
+        : [req.user.role];
+      const allowed = roles.includes(req.user.role) || granted.some((r) => roles.includes(r));
+      if (!allowed) {
+        return sendError(res, 'Insufficient permissions', 403);
+      }
     }
 
     next();

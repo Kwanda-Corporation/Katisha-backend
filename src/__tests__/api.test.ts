@@ -12,7 +12,15 @@ import routes from '../routes';
 import pawaPayRoutes from '../routes/pawapay.routes';
 
 let app: express.Express;
-const MONGO_URI = process.env.MONGODB_URI?.replace(/\/[^/?]+(\?)/, '/vuduka_test$1') || 'mongodb://localhost:27017/vuduka_test';
+/**
+ * Importing `../routes` pulls in `config/env`, which loads `.env.development`
+ * and points MONGODB_URI at Atlas. Rewriting only the database name still left
+ * the Atlas hosts in the URI, so the suite hung on server selection whenever
+ * this machine's IP was not whitelisted. Tests must use a local, disposable
+ * database unless TEST_MONGO_URI says otherwise.
+ */
+const MONGO_URI =
+  process.env.TEST_MONGO_URI || 'mongodb://localhost:27017/vuduka_test';
 
 beforeAll(async () => {
   await mongoose.connect(MONGO_URI);

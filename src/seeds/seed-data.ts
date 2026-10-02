@@ -62,6 +62,36 @@ export const SEED_SETTINGS: SeedSetting[] = [
     value: 'mom',
     description: 'Mobile money operator used for payouts to the system phone',
   },
+  {
+    key: 'promoter_enabled',
+    value: true,
+    description: 'Master switch for the promoter/referral program. When false, new signups are rejected and commission capture is skipped.',
+  },
+  {
+    key: 'promoter_auto_approve',
+    value: false,
+    description: 'Approve promoter applications immediately instead of queueing them for admin review',
+  },
+  {
+    key: 'promoter_commission_rate',
+    value: 10,
+    description: 'Default promoter commission as a percentage of the booking netSystemFee. Applied rate is frozen onto each commission row.',
+  },
+  {
+    key: 'promoter_min_payout',
+    value: 5000,
+    description: 'Minimum RWF balance that must accumulate before a promoter payout is attempted',
+  },
+  {
+    key: 'promoter_payout_min_days',
+    value: 7,
+    description: 'Days a commission must have been earned before it becomes eligible for payout (refund protection window)',
+  },
+  {
+    key: 'promoter_payout_enabled',
+    value: false,
+    description: 'Enable automated promoter payout execution. Keep false until mobile-money payout credentials are verified in production.',
+  },
 ];
 
 export const SEED_AGENCIES: SeedAgency[] = [

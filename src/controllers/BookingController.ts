@@ -10,6 +10,7 @@ import Payment from '../models/Payment';
 import Ticket from '../models/Ticket';
 import DepartureBlock from '../models/DepartureBlock';
 import Notification from '../models/Notification';
+import Referral from '../models/Referral';
 import SystemSetting from '../models/SystemSetting';
 import { sendSuccess, sendError } from '../utils/response';
 import { pricingBreakdown, systemFeeFor } from '../utils/serviceFee';
@@ -17,6 +18,7 @@ import { AuthRequest } from '../middlewares/auth';
 import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
 import { paymentService } from '../services/PaymentService';
+import { attributePromoter, captureCommission, reverseCommission } from '../services/CommissionService';
 
 import { getKigaliTomorrowStr } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
@@ -288,7 +290,28 @@ export async function createBooking(req: AuthRequest, res: Response) {
     bookingData.user = req.user.userId;
     if (req.user.email) bookingData.guestEmail = req.user.email;
 
+    // Resolve any referral code before persisting, so promoter attribution is
+    // frozen onto the booking at creation time and cannot be altered later.
+    const attribution = await attributePromoter({
+      customerId: req.user.userId as any,
+      rawCode: req.body?.referralCode ?? req.body?.promoterCode,
+    }).catch(() => ({}) as any);
+    if (attribution?.promoter) {
+      bookingData.promoter = attribution.promoter;
+      bookingData.referral = attribution.referral;
+      bookingData.referralCode = attribution.code;
+    } else if (attribution?.rejectedReason) {
+      // Keep the typed code for support/debugging, but do not attribute.
+      bookingData.referralCode = attribution.code;
+    }
+
     const booking = await Booking.create(bookingData);
+    if (attribution?.referral) {
+      await Referral.updateOne(
+        { _id: attribution.referral },
+        { $set: { firstBooking: booking._id } }
+      ).catch(() => {});
+    }
 
     let payment: any = null;
     if (payAmount > 0) {
@@ -1730,6 +1753,16 @@ export async function approveMomoPayment(req: AuthRequest, res: Response) {
     booking.handledBy = req.user!.userId as any;
     await booking.save();
 
+    // Verified payment -> credit the referring promoter. Idempotent: the unique
+    // index on PromoterCommission.booking makes repeat calls a no-op.
+    await captureCommission({
+      bookingId: booking._id,
+      actorId: req.user!.userId,
+      source: 'momo_approval',
+    }).catch((err) => {
+      console.error('Promoter commission capture failed:', err?.message || err);
+    });
+
     // Mint the ticket now that the payment is confirmed.
     let ticketError: string | null = null;
     try {
@@ -1787,6 +1820,14 @@ export async function rejectMomoPayment(req: AuthRequest, res: Response) {
     booking.rejectedAt = new Date();
     booking.payoutStatus = 'failed';
     await booking.save();
+
+    // A rejected payment never earns commission; reverse any captured row so a
+    // previously-captured booking cannot leave a phantom credit.
+    await reverseCommission({
+      bookingId: booking._id,
+      reason: 'momo_payment_rejected',
+      actorId: req.user!.userId,
+    }).catch(() => {});
 
     emitToAgency(booking.agency._id.toString(), 'booking_cancelled', {
       bookingId: booking._id,

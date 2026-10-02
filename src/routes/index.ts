@@ -14,6 +14,7 @@ import departureBlockRoutes from './departureBlock.routes';
 import scheduleRoutes from './schedule.routes';
 import accountingRoutes from './accounting.routes';
 import seoRoutes from './seo.routes';
+import promoterRoutes from './promoter.routes';
 
 const router = Router();
 
@@ -32,5 +33,6 @@ router.use('/analytics', analyticsRoutes);
 router.use('/notifications', notificationRoutes);
 router.use('/accounting', accountingRoutes);
 router.use('/seo', seoRoutes);
+router.use('/promoter', promoterRoutes);
 
 export default router;

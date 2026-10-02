@@ -5,6 +5,7 @@ import { paymentService } from './PaymentService';
 import { emitToUser, emitPaymentStatus } from './SocketService';
 import { env } from '../config/env';
 import { issueTicketForBooking } from '../controllers/BookingController';
+import { captureCommission, reverseCommission } from './CommissionService';
 
 // Safety-net interval. pawaPay callbacks are the primary, instant mechanism
 // (they fire the moment a deposit reaches a final status); this sweeper only
@@ -32,6 +33,14 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
     payment.transactionId = payment.transactionId || `PAY-${Date.now()}`;
     await Promise.all([booking.save(), payment.save()]);
 
+    // Verified money -> credit the referring promoter. Never block the payment
+    // on this: a commission failure must not turn a paid booking into an error.
+    try {
+      await captureCommission({ bookingId: booking._id, source: 'deposit_verify' });
+    } catch (commissionErr: any) {
+      console.error('[DepositVerify] Commission capture failed:', commissionErr?.message || commissionErr);
+    }
+
     const existingTicket = await Ticket.findOne({ booking: booking._id });
     if (!existingTicket) {
       try {
@@ -56,6 +65,13 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
     payment.status = 'failed';
     booking.status = 'cancelled';
     await Promise.all([booking.save(), payment.save()]);
+
+    // A failed deposit earns nothing; retract any commission already credited.
+    try {
+      await reverseCommission({ bookingId: booking._id, reason: `deposit_${status.toLowerCase()}` });
+    } catch (commissionErr: any) {
+      console.error('[DepositVerify] Commission reversal failed:', commissionErr?.message || commissionErr);
+    }
 
     if (booking.user) {
       emitPaymentStatus(booking.user.toString(), {
