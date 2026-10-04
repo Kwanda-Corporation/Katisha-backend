@@ -7,7 +7,18 @@ import { generateUniquePromoterCode } from '../services/CommissionService';
 // Local dev/test account only. Safe to re-run: upserts by username.
 const USERNAME = 'promoter';
 const EMAIL = 'promoter@katisha.today';
-const PASSWORD = 'Password@123';
+const PASSWORD = process.env.TEST_ACCOUNT_PASSWORD || 'Password@123';
+
+// Refuse to mint a privileged account anywhere but a local dev setup, and
+// only when explicitly opted in via ALLOW_TEST_ACCOUNTS=true.
+if (process.env.NODE_ENV === 'production') {
+  console.error('Refusing to create test accounts while NODE_ENV=production.');
+  process.exit(1);
+}
+if (process.env.ALLOW_TEST_ACCOUNTS !== 'true') {
+  console.error('Set ALLOW_TEST_ACCOUNTS=true to create a test account (dev only).');
+  process.exit(1);
+}
 
 async function main() {
   await mongoose.connect(env.mongodbUri);

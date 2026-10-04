@@ -1,14 +1,37 @@
 import { env } from '../config/env';
 import { paymentService } from '../services/PaymentService';
 
-// ── What is being sent. Do not change without confirming with the payer. ──
-const AMOUNT = 42000;
-const CURRENCY = 'RWF';
-const PHONE = '250793216191'; // E.164, MTN MoMo
-const METHOD = 'mom' as const;
+// ── What is being sent. Everything comes from the environment so this script
+// can never transfer money by accident just because it exists in the repo. ──
+// Required:
+//   PAYOUT_AMOUNT         amount in CURRENCY (e.g. 42000)
+//   PAYOUT_PHONE          recipient, E.164 (e.g. 2507XXXXXXXX)
+//   PAYOUT_CONFIRM        must equal `PAYOUT_AMOUNT PAYOUT_PHONE` verbatim
+// Optional:
+//   PAYOUT_CURRENCY       defaults to RWF
+//   PAYOUT_METHOD         defaults to mom
+const AMOUNT = Number(process.env.PAYOUT_AMOUNT || 0);
+const CURRENCY = process.env.PAYOUT_CURRENCY || 'RWF';
+const PHONE = process.env.PAYOUT_PHONE || '';
+const METHOD = (process.env.PAYOUT_METHOD || 'mom') as 'mom' | 'airtel' | 'mpesa';
 const REFERENCE = `MANUAL-AGENCY-${Date.now()}`;
 
+const EXPECTED_CONFIRM = `${process.env.PAYOUT_AMOUNT || ''} ${PHONE}`.trim();
+
 async function main() {
+  if (env.paymentEnv !== 'production') {
+    console.error('paymentEnv is not "production" — aborting.');
+    process.exit(1);
+  }
+  if (!Number.isFinite(AMOUNT) || AMOUNT <= 0 || !PHONE) {
+    console.error('Set PAYOUT_AMOUNT and PAYOUT_PHONE before running this script.');
+    process.exit(1);
+  }
+  if (process.env.PAYOUT_CONFIRM !== EXPECTED_CONFIRM) {
+    console.error(`Set PAYOUT_CONFIRM to exactly: "${EXPECTED_CONFIRM}"`);
+    process.exit(1);
+  }
+
   console.log('══════════════════════════════════════════════');
   console.log('  PRODUCTION PAWAPAY PAYOUT');
   console.log('══════════════════════════════════════════════');
@@ -18,10 +41,6 @@ async function main() {
   console.log(`  recipient: ${PHONE}`);
   console.log('══════════════════════════════════════════════\n');
 
-  if (env.paymentEnv !== 'production') {
-    console.error('✖ paymentEnv is not "production" — aborting.');
-    process.exit(1);
-  }
   if (!/^250\d{9}$/.test(PHONE)) {
     console.error(`✖ ${PHONE} is not a valid Rwandan E.164 MSISDN (expected 250XXXXXXXXX).`);
     process.exit(1);
