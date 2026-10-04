@@ -16,7 +16,23 @@ export interface AuthRequest extends Request {
 }
 
 /** Fields the auth middleware needs on every request. */
-const AUTH_SELECT = '_id email phone role roles isActive agency';
+const AUTH_SELECT = '_id email phone role roles isActive agency passwordChangedAt';
+
+/**
+ * True when the token was minted before the account's last password change, so
+ * it belongs to a session that should no longer be trusted.
+ *
+ * `iat` has one-second resolution, so `passwordChangedAt` is floored to the
+ * second when written — without that, a token issued in the same second as the
+ * change would compare as "older" than itself and lock the user out of the
+ * fresh token they were just handed.
+ */
+function isStaleToken(decoded: any, user: any): boolean {
+  const changedAt = user?.passwordChangedAt;
+  if (!changedAt) return false;
+  const issuedAtMs = decoded?.iat ? decoded.iat * 1000 : 0;
+  return issuedAtMs < new Date(changedAt).getTime();
+}
 
 /**
  * Build `req.user` from a freshly-read user document. `roles` is the
@@ -53,6 +69,9 @@ export async function authenticate(req: AuthRequest, res: Response, next: NextFu
     const user = await User.findById(decoded.userId).select(AUTH_SELECT);
     if (!user || !user.isActive) {
       return sendError(res, 'User not found or inactive', 401);
+    }
+    if (isStaleToken(decoded, user)) {
+      return sendError(res, 'Session expired, please sign in again', 401);
     }
 
     req.user = toReqUser(user, decoded);

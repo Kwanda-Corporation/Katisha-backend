@@ -1,9 +1,16 @@
 import dotenv from 'dotenv';
 import path from 'path';
 
-const envFile = process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
+const isProduction = process.env.NODE_ENV === 'production';
+const envFile = isProduction ? '.env.production' : '.env.development';
 dotenv.config({ path: path.resolve(__dirname, '../../', envFile) });
-dotenv.config({ path: path.resolve(__dirname, '../../', '.env') });
+// `.env` holds this machine's local overrides. dotenv never overwrites a key
+// that is already set, so without `override` the shared `.env.development`
+// always won and local edits to `.env` silently did nothing. Production keeps
+// `.env.production` authoritative and never lets `.env` override it.
+if (!isProduction) {
+  dotenv.config({ path: path.resolve(__dirname, '../../', '.env'), override: true });
+}
 
 if (process.env.NODE_ENV === 'production') {
   const problems: string[] = [];

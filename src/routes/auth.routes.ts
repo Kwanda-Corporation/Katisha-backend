@@ -1,7 +1,7 @@
 import { Router } from 'express';
-import { register, login, refreshToken, getProfile, updateProfile, forgotPassword, verifyCode, resetPassword, createUserWithInvite, verifySetupToken, setupAccount, getRewards, googleAuth, completeProfile } from '../controllers/AuthController';
+import { register, login, refreshToken, getProfile, updateProfile, changePassword, forgotPassword, verifyCode, resetPassword, createUserWithInvite, verifySetupToken, setupAccount, getRewards, googleAuth, completeProfile } from '../controllers/AuthController';
 import { authenticate, authorize } from '../middlewares/auth';
-import { loginLimiter, registerLimiter, forgotPasswordLimiter } from '../middlewares/rateLimiter';
+import { loginLimiter, registerLimiter, forgotPasswordLimiter, changePasswordLimiter } from '../middlewares/rateLimiter';
 
 const router = Router();
 
@@ -15,6 +15,7 @@ router.post('/verify-code', forgotPasswordLimiter, verifyCode);
 router.post('/reset-password', forgotPasswordLimiter, resetPassword);
 router.get('/profile', authenticate, getProfile);
 router.patch('/profile', authenticate, updateProfile);
+router.patch('/change-password', authenticate, changePasswordLimiter, changePassword);
 router.post('/create-user', authenticate, authorize('system_admin', 'agency_admin'), createUserWithInvite);
 router.get('/verify-setup', verifySetupToken);
 router.post('/setup-account', setupAccount);

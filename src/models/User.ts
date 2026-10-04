@@ -16,6 +16,7 @@ export interface IUser extends Document {
   language: string;
   isActive: boolean;
   refreshToken?: string;
+  passwordChangedAt?: Date;
   resetPasswordToken?: string;
   resetPasswordExpires?: Date;
   setupToken?: string;
@@ -64,6 +65,12 @@ const userSchema = new Schema<IUser>(
     language: { type: String, enum: ['en', 'kin', 'fr', 'sw'], default: 'en' },
     isActive: { type: Boolean, default: true },
     refreshToken: { type: String },
+    /**
+     * When the password last changed. Access tokens issued before this instant
+     * are rejected, so a password change really ends every existing session
+     * instead of leaving stolen access tokens alive for their full 24h life.
+     */
+    passwordChangedAt: { type: Date },
     resetPasswordToken: { type: String },
     resetPasswordExpires: { type: Date },
     setupToken: { type: String },
@@ -115,9 +122,10 @@ userSchema.pre('validate', function (next) {
  */
 const PRIVATE_FIELDS = [
   'password',
-  'refreshToken',
-  'resetPasswordToken',
-  'resetPasswordExpires',
+    'refreshToken',
+    'passwordChangedAt',
+    'resetPasswordToken',
+    'resetPasswordExpires',
   'setupToken',
   'setupTokenExpires',
   'promoterPayoutPhone',

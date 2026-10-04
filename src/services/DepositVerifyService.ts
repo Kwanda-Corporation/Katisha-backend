@@ -5,7 +5,8 @@ import { paymentService } from './PaymentService';
 import { emitToUser, emitPaymentStatus } from './SocketService';
 import { env } from '../config/env';
 import { issueTicketForBooking } from '../controllers/BookingController';
-import { captureCommission, reverseCommission } from './CommissionService';
+import { reverseCommission } from './CommissionService';
+import { captureCommissionAndSettle } from './PayoutCommissionService';
 
 // Safety-net interval. pawaPay callbacks are the primary, instant mechanism
 // (they fire the moment a deposit reaches a final status); this sweeper only
@@ -33,10 +34,11 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
     payment.transactionId = payment.transactionId || `PAY-${Date.now()}`;
     await Promise.all([booking.save(), payment.save()]);
 
-    // Verified money -> credit the referring promoter. Never block the payment
-    // on this: a commission failure must not turn a paid booking into an error.
+    // Verified money -> credit the referring promoter and pay them out. Never
+    // block the payment on this: a commission failure must not turn a paid
+    // booking into an error.
     try {
-      await captureCommission({ bookingId: booking._id, source: 'deposit_verify' });
+      await captureCommissionAndSettle({ bookingId: booking._id, source: 'deposit_verify' });
     } catch (commissionErr: any) {
       console.error('[DepositVerify] Commission capture failed:', commissionErr?.message || commissionErr);
     }

@@ -50,7 +50,7 @@ function toCanonicalCode(code: string): string | undefined {
 /**
  * Look up a promoter by code, tolerating `KT A1B2C3` / `kta1b2c3` / `KT-A1B2C3`.
  */
-async function findPromoterByCode(code: string) {
+export async function findPromoterByCode(code: string) {
   const canonical = toCanonicalCode(code);
   if (canonical) {
     const exact = await User.findOne({ promoterCode: canonical }).select(
@@ -62,6 +62,17 @@ async function findPromoterByCode(code: string) {
   return User.findOne({
     promoterCode: new RegExp(`^${code.split('').map(escapeRe).join('[\\s-]*?')}$`, 'i'),
   }).select('_id roles promoterStatus role');
+}
+
+/**
+ * Resolve whatever the customer typed into a promoter document. Codes are shown
+ * with their hyphen (`KT-A1B2C3`) but retyped without it, so an exact match on
+ * the raw string is not enough — every caller must go through here.
+ */
+export function resolvePromoterByCode(raw: unknown) {
+  const code = normalizeCode(raw);
+  if (!code) return Promise.resolve(null);
+  return findPromoterByCode(code);
 }
 
 function escapeRe(value: string): string {

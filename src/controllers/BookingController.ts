@@ -18,7 +18,8 @@ import { AuthRequest } from '../middlewares/auth';
 import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
 import { paymentService } from '../services/PaymentService';
-import { attributePromoter, captureCommission, reverseCommission } from '../services/CommissionService';
+import { attributePromoter, reverseCommission } from '../services/CommissionService';
+import { captureCommissionAndSettle } from '../services/PayoutCommissionService';
 
 import { getKigaliTomorrowStr } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
@@ -307,8 +308,10 @@ export async function createBooking(req: AuthRequest, res: Response) {
 
     const booking = await Booking.create(bookingData);
     if (attribution?.referral) {
+      // `firstBooking` is the referral's converting order, so only stamp it
+      // once: a repeat order by the same customer must not overwrite it.
       await Referral.updateOne(
-        { _id: attribution.referral },
+        { _id: attribution.referral, firstBooking: null },
         { $set: { firstBooking: booking._id } }
       ).catch(() => {});
     }
@@ -344,6 +347,20 @@ export async function createBooking(req: AuthRequest, res: Response) {
       booking.paymentStatus = 'paid';
       booking.payoutStatus = 'skipped';
       await booking.save();
+    }
+
+    // A booking that is already paid has no verification step left to pass it
+    // through, so this is the only chance to credit the promoter. Covers the
+    // simulated-payment path (development env, free/redemption tickets); real
+    // deposits are credited by DepositVerifyService once pawaPay confirms.
+    if (booking.paymentStatus === 'paid') {
+      await captureCommissionAndSettle({
+        bookingId: booking._id,
+        actorId: req.user?.userId,
+        source: 'booking_created_paid',
+      }).catch((err) => {
+        console.error('Promoter commission capture failed:', err?.message || err);
+      });
     }
 
     // Auto-generate the ticket immediately, but ONLY when the payment is already
@@ -602,7 +619,29 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       user: user._id,
     };
 
+    // Same attribution as the signed-in path: a promoter link should earn
+    // commission whether the customer books as a guest or with an account.
+    const attribution = await attributePromoter({
+      customerId: user._id as any,
+      rawCode: req.body?.referralCode ?? req.body?.promoterCode,
+    }).catch(() => ({}) as any);
+    if (attribution?.promoter) {
+      bookingData.promoter = attribution.promoter;
+      bookingData.referral = attribution.referral;
+      bookingData.referralCode = attribution.code;
+    } else if (attribution?.rejectedReason) {
+      bookingData.referralCode = attribution.code;
+    }
+
     const booking = await Booking.create(bookingData);
+    if (attribution?.referral) {
+      // `firstBooking` is the referral's converting order, so only stamp it
+      // once: a repeat order by the same customer must not overwrite it.
+      await Referral.updateOne(
+        { _id: attribution.referral, firstBooking: null },
+        { $set: { firstBooking: booking._id } }
+      ).catch(() => {});
+    }
 
     let payment: any = null;
     if (payAmount > 0) {
@@ -635,6 +674,20 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       booking.paymentStatus = 'paid';
       booking.payoutStatus = 'skipped';
       await booking.save();
+    }
+
+    // A booking that is already paid has no verification step left to pass it
+    // through, so this is the only chance to credit the promoter. Covers the
+    // simulated-payment path (development env, free/redemption tickets); real
+    // deposits are credited by DepositVerifyService once pawaPay confirms.
+    if (booking.paymentStatus === 'paid') {
+      await captureCommissionAndSettle({
+        bookingId: booking._id,
+        actorId: req.user?.userId,
+        source: 'booking_created_paid',
+      }).catch((err) => {
+        console.error('Promoter commission capture failed:', err?.message || err);
+      });
     }
 
     // Auto-generate the ticket, but ONLY when the payment is already confirmed
@@ -1753,9 +1806,10 @@ export async function approveMomoPayment(req: AuthRequest, res: Response) {
     booking.handledBy = req.user!.userId as any;
     await booking.save();
 
-    // Verified payment -> credit the referring promoter. Idempotent: the unique
-    // index on PromoterCommission.booking makes repeat calls a no-op.
-    await captureCommission({
+    // Verified payment -> credit the referring promoter and pay them out.
+    // Idempotent: the unique index on PromoterCommission.booking makes repeat
+    // calls a no-op.
+    await captureCommissionAndSettle({
       bookingId: booking._id,
       actorId: req.user!.userId,
       source: 'momo_approval',

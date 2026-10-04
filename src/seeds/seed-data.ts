@@ -74,23 +74,23 @@ export const SEED_SETTINGS: SeedSetting[] = [
   },
   {
     key: 'promoter_commission_rate',
-    value: 10,
-    description: 'Default promoter commission as a percentage of the booking netSystemFee. Applied rate is frozen onto each commission row.',
+    value: 25,
+    description: 'Promoter commission as a percentage of the booking netSystemFee. Applied rate is frozen onto each commission row.',
   },
   {
     key: 'promoter_min_payout',
-    value: 5000,
-    description: 'Minimum RWF balance that must accumulate before a promoter payout is attempted',
+    value: 1,
+    description: 'Retired. Promoter balances are paid out in full whatever the amount, so this can no longer gate a payout. Kept only so existing rows can be migrated.',
   },
   {
     key: 'promoter_payout_min_days',
-    value: 7,
-    description: 'Days a commission must have been earned before it becomes eligible for payout (refund protection window)',
+    value: 0,
+    description: 'Retired. Payouts are no longer held for a refund-protection window; they run automatically as soon as a commission is earned.',
   },
   {
     key: 'promoter_payout_enabled',
-    value: false,
-    description: 'Enable automated promoter payout execution. Keep false until mobile-money payout credentials are verified in production.',
+    value: true,
+    description: 'Master switch for automated promoter payout execution.',
   },
 ];
 

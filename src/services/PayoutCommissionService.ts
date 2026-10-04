@@ -7,9 +7,10 @@ import Notification from '../models/Notification';
 import { paymentService } from './PaymentService';
 import {
   PROMOTER_SETTINGS,
-  PROMOTER_DEFAULT_MIN_PAYOUT,
+  PROMOTER_MIN_PAYOUT_FLOOR,
   getSetting,
 } from './SystemSettingService';
+import { captureCommission } from './CommissionService';
 
 export interface PayoutRunResult {
   ran: boolean;
@@ -20,7 +21,29 @@ export interface PayoutRunResult {
   totalAmount: number;
 }
 
-const FINAL_FAILURE_CODES = ['INSUFFICIENT_FUNDS', 'INVALID_ACCOUNT', 'ACCOUNT_CLOSED'];
+/**
+ * Rejections that will never succeed on a retry. Anything in this list gives
+ * the money straight back to the promoter's available balance; everything else
+ * is treated as transient and left pending for the next sweep.
+ *
+ * Auth failures matter here: a wrong pawaPay token fails identically every
+ * time, so treating it as transient would strand the whole balance in `pending`
+ * with no way out.
+ */
+const FINAL_FAILURE_CODES = [
+  'INSUFFICIENT_FUNDS',
+  'INVALID_ACCOUNT',
+  'ACCOUNT_CLOSED',
+  // pawaPay reports a bad/placeholder token as `AUTHENTICATION_ERROR`
+  // (confirmed against the live sandbox), not `UNAUTHORIZED`.
+  'AUTHENTICATION_ERROR',
+  'AUTHORIZATION_ERROR',
+  'UNAUTHORIZED',
+  'UNAUTHENTICATED',
+  'INVALID_TOKEN',
+  'INVALID_API_KEY',
+  'FORBIDDEN',
+];
 
 function newReference(): string {
   return `PP-${Date.now().toString(36).toUpperCase()}-${Math.random()
@@ -56,10 +79,10 @@ export async function queuePayout(params: {
   if (eligible.length === 0) return null;
 
   const amount = eligible.reduce((sum, c) => sum + Number(c.amount), 0);
-  const minPayout = Number(
-    await getSetting<number>(PROMOTER_SETTINGS.MIN_PAYOUT, PROMOTER_DEFAULT_MIN_PAYOUT)
-  );
-  if (amount < minPayout) return null;
+  // Any balance above zero is paid out in full — there is no accumulation
+  // threshold. The check only guards against a zero/negative ledger producing
+  // a payout instruction.
+  if (!(amount > 0)) return null;
 
   const user = await User.findById(promoterId).select(
     'promoterStatus promoterPayoutPhone phone'
@@ -191,8 +214,11 @@ export async function processPayout(payoutId: Types.ObjectId | string) {
 }
 
 /**
- * Run payouts for every promoter holding a balance above the minimum.
- * Safe to call on a schedule: in-flight payouts are skipped.
+ * Run payouts for every promoter holding a balance.
+ *
+ * There is no minimum: any promoter with an available balance above zero is
+ * paid. Safe to call on a schedule or straight after a commission is credited —
+ * in-flight payouts are skipped.
  */
 export async function runPromoterPayouts(): Promise<PayoutRunResult> {
   const result: PayoutRunResult = {
@@ -203,20 +229,16 @@ export async function runPromoterPayouts(): Promise<PayoutRunResult> {
     totalAmount: 0,
   };
 
-  const enabled = await getSetting<boolean>(PROMOTER_SETTINGS.PAYOUT_ENABLED, false);
+  const enabled = await getSetting<boolean>(PROMOTER_SETTINGS.PAYOUT_ENABLED, true);
   if (enabled !== true) {
     return { ...result, ran: false, reason: 'promoter_payouts_disabled' };
   }
-
-  const minPayout = Number(
-    await getSetting<number>(PROMOTER_SETTINGS.MIN_PAYOUT, PROMOTER_DEFAULT_MIN_PAYOUT)
-  );
 
   // Aggregate first so we only touch promoters who can actually be paid.
   const balances = await PromoterCommission.aggregate([
     { $match: { status: 'earned' } },
     { $group: { _id: '$promoter', total: { $sum: '$amount' } } },
-    { $match: { total: { $gte: minPayout } } },
+    { $match: { total: { $gte: PROMOTER_MIN_PAYOUT_FLOOR } } },
   ]);
 
   for (const row of balances) {
@@ -234,24 +256,97 @@ export async function runPromoterPayouts(): Promise<PayoutRunResult> {
   return result;
 }
 
-const RUN_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/**
+ * Safety-net cadence. The primary trigger is `settlePromoterNow`, called the
+ * moment a commission is credited, so payouts normally land within seconds of a
+ * booking payment verifying. This sweep only catches commissions credited while
+ * the trigger failed or the process restarted mid-run.
+ */
+const RUN_INTERVAL_MS = 5 * 60 * 1000;
 let payoutTimer: ReturnType<typeof setInterval> | null = null;
+let running = false;
+
+/** Run one sweep, refusing to overlap with an in-flight run. */
+async function runOnce(): Promise<PayoutRunResult | null> {
+  if (running) return null;
+  running = true;
+  try {
+    return await runPromoterPayouts();
+  } catch (err: any) {
+    console.error('[PromoterPayouts] run failed:', err?.message || err);
+    return null;
+  } finally {
+    running = false;
+  }
+}
+
+/**
+ * Pay out a single promoter's balance immediately, in the background.
+ *
+ * Fire-and-forget: a payout failure must never fail the booking payment that
+ * triggered it. Runs asynchronously so the customer's payment response is not
+ * held up by the mobile-money provider round trip.
+ */
+export function settlePromoterNow(promoterId: Types.ObjectId | string): void {
+  const id = Types.ObjectId.isValid(promoterId)
+    ? new Types.ObjectId(String(promoterId))
+    : null;
+  if (!id) return;
+
+  // Defer so the caller (a payment webhook or verify sweep) returns first.
+  setImmediate(() => {
+    void (async () => {
+      try {
+        const payout = await queuePayout({ promoterId: id, source: 'commission_captured' });
+        if (!payout) return;
+        const outcome = await processPayout(payout._id);
+        console.log(
+          `[PromoterPayouts] immediate ${payout.reference} amount=${payout.amount} status=${outcome.status}`
+        );
+      } catch (err: any) {
+        console.error('[PromoterPayouts] immediate payout failed:', err?.message || err);
+      }
+    })();
+  });
+}
+
+/**
+ * Credit the referring promoter for a verified payment and, if that produced
+ * withdrawable money, settle it straight away.
+ *
+ * This is the entry point every payment-verification path uses, so the payout
+ * runs seconds after the customer's payment clears rather than waiting for the
+ * sweeper. The payout itself is fire-and-forget: it can never turn a paid
+ * booking into an error.
+ */
+export async function captureCommissionAndSettle(params: {
+  bookingId: Types.ObjectId | string;
+  actorId?: Types.ObjectId | string;
+  source?: string;
+}): Promise<{ captured: boolean; reason?: string; payoutTriggered: boolean }> {
+  const result = await captureCommission(params);
+  const promoterId = result.commission?.promoter;
+  // Only a freshly earned commission makes money withdrawable; a no-op call
+  // (already captured, not paid, no promoter) must not trigger a payout.
+  const payoutTriggered = Boolean(result.created && promoterId);
+  if (payoutTriggered) settlePromoterNow(promoterId);
+  return { captured: Boolean(result.created), reason: result.reason, payoutTriggered };
+}
 
 /** Start the promoter payout sweeper (idempotent). */
 export function startPromoterPayoutScheduler() {
   if (payoutTimer) return;
+  console.log(
+    `[PromoterPayouts] Automatic payouts armed. Immediate on commission capture + sweep every ${RUN_INTERVAL_MS / 60000} min.`
+  );
   payoutTimer = setInterval(() => {
-    runPromoterPayouts()
-      .then((r) => {
-        if (r.processed > 0) {
-          console.log(
-            `[PromoterPayouts] processed=${r.processed} paid=${r.paid} failed=${r.failed} amount=${r.totalAmount}`
-          );
-        }
-      })
-      .catch((err) =>
-        console.error('[PromoterPayouts] run failed:', err?.message || err)
-      );
+    void runOnce().then((r) => {
+      if (r && r.processed > 0) {
+        console.log(
+          `[PromoterPayouts] processed=${r.processed} paid=${r.paid} failed=${r.failed} amount=${r.totalAmount}`
+        );
+      }
+    });
   }, RUN_INTERVAL_MS);
   // Don't hold the event loop open on its own.
   payoutTimer.unref?.();

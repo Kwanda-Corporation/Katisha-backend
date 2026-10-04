@@ -11,30 +11,22 @@ import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest, optionalAuth, authenticate, authorize } from '../middlewares/auth';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
 import { toAuthUser } from '../utils/authUser';
+import { normalizeRwPhone, rwPhoneLookupVariants } from '../utils/phone';
 import {
   generateUniquePromoterCode,
   getPromoterEarnings,
+  resolvePromoterByCode,
 } from '../services/CommissionService';
 import {
   PROMOTER_SETTINGS,
   PROMOTER_DEFAULT_COMMISSION_RATE,
-  PROMOTER_DEFAULT_MIN_PAYOUT,
+  PROMOTER_MIN_PAYOUT_FLOOR,
   getSetting,
   isPromoterProgramEnabled,
 } from '../services/SystemSettingService';
+import { queuePayout, processPayout } from '../services/PayoutCommissionService';
 
 const DUPLICATE_KEY = 11000;
-
-/** Rwanda mobile-money numbers: 10 digits after removing separators. */
-const RW_PHONE_RE = /^(?:250)?[7]\d{8}$/;
-
-function normalizePhone(raw: unknown): string {
-  return String(raw ?? '').replace(/[\s()-]/g, '');
-}
-
-function isValidRwPhone(value: string): boolean {
-  return RW_PHONE_RE.test(value);
-}
 
 /**
  * Grant the promoter role to a user without demoting their existing roles.
@@ -51,7 +43,13 @@ async function grantPromoterRole(
 
   if (!roles.includes('promoter')) roles.push('promoter');
   if (!roles.includes('user')) roles.push('user');
-  user.roles = roles;
+  // Promoter first so it matches the order the signup path writes.
+  user.roles = ['promoter', ...roles.filter((r) => r !== 'promoter')];
+
+  // Promote the primary role for plain customer accounts, so anything that only
+  // reads `role` (landing-page redirects, legacy checks) sees a promoter.
+  // Staff and agency accounts keep their own primary role and rely on `roles[]`.
+  if (!user.role || user.role === 'user') user.role = 'promoter';
 
   user.promoterCode = user.promoterCode || (await generateUniquePromoterCode());
   user.promoterStatus = opts.autoApprove ? 'active' : 'pending';
@@ -77,9 +75,11 @@ export async function setupPromoter(req: AuthRequest, res: Response) {
 
     const autoApprove = (await getSetting<boolean>(PROMOTER_SETTINGS.AUTO_APPROVE, false)) === true;
     const acceptTerms = req.body?.acceptTerms === true;
-    const payoutPhoneRaw = normalizePhone(req.body?.payoutPhone);
+    // Optional: only validated when the promoter chose a payout number that
+    // differs from their own phone.
+    const payoutPhoneRaw = req.body?.payoutPhone ? normalizeRwPhone(req.body.payoutPhone) : undefined;
 
-    if (payoutPhoneRaw && !isValidRwPhone(payoutPhoneRaw)) {
+    if (req.body?.payoutPhone && !payoutPhoneRaw) {
       return sendError(res, 'Enter a valid Rwandan mobile money number');
     }
 
@@ -124,23 +124,25 @@ export async function setupPromoter(req: AuthRequest, res: Response) {
 
     /* ---- Anonymous signup: create the account ---- */
     const { name, phone, password } = req.body || {};
-    const normalizedPhone = normalizePhone(phone);
+    const normalizedPhone = normalizeRwPhone(phone);
 
-    if (!name || !normalizedPhone || !password) {
+    if (!name || !String(phone ?? '').trim() || !password) {
       return sendError(res, 'Name, phone and password are required');
     }
     if (String(password).length < 8) {
       return sendError(res, 'Password must be at least 8 characters');
     }
-    if (!isValidRwPhone(normalizedPhone)) {
-      return sendError(res, 'Enter a valid Rwandan phone number');
+    if (!normalizedPhone) {
+      return sendError(res, 'Enter a valid Rwandan phone number, for example 788000007 or 0788000007');
     }
     if (!acceptTerms) {
       return sendError(res, 'You must accept the promoter terms to continue');
     }
 
+    // Match every stored spelling of the number so a legacy row saved as
+    // `+250788000007` or `0788000007` still blocks a duplicate signup.
     const existing = await User.findOne({
-      $or: [{ phone: normalizedPhone }, { phone: `+${normalizedPhone}` }],
+      $or: [{ phone: { $in: rwPhoneLookupVariants(normalizedPhone) } }, { username: normalizedPhone }],
     });
     if (existing) {
       return sendError(
@@ -161,8 +163,11 @@ export async function setupPromoter(req: AuthRequest, res: Response) {
         password: hashedPassword,
         name: String(name).trim(),
         phone: normalizedPhone,
-        role: 'user',
-        roles: ['user', 'promoter'],
+        // The promoter role is the account's primary role. `user` stays in the
+        // list so they can still book tickets; `role` alone decides the landing
+        // page for people arriving at `/` while signed in.
+        role: 'promoter',
+        roles: ['promoter', 'user'],
         language: req.body?.language || 'en',
         promoterCode: await generateUniquePromoterCode(),
         promoterStatus: autoApprove ? 'active' : 'pending',
@@ -233,9 +238,8 @@ export async function getPromoterProfile(req: AuthRequest, res: Response) {
       .lean();
     if (!user) return sendError(res, 'Account not found', 404);
 
-    const [commissionRate, minPayout] = await Promise.all([
+    const [commissionRate] = await Promise.all([
       getSetting<number>(PROMOTER_SETTINGS.COMMISSION_RATE, PROMOTER_DEFAULT_COMMISSION_RATE),
-      getSetting<number>(PROMOTER_SETTINGS.MIN_PAYOUT, PROMOTER_DEFAULT_MIN_PAYOUT),
     ]);
 
     return sendSuccess(res, {
@@ -247,7 +251,7 @@ export async function getPromoterProfile(req: AuthRequest, res: Response) {
       hasCustomPayoutPhone: Boolean(user.promoterPayoutPhone),
       termsAcceptedAt: user.promoterTermsAcceptedAt,
       commissionRate: Number(commissionRate),
-      minPayout: Number(minPayout),
+      minPayout: PROMOTER_MIN_PAYOUT_FLOOR,
     });
   } catch (error: any) {
     return sendError(res, error.message || 'Failed to load promoter profile', 500);
@@ -258,14 +262,16 @@ export async function getPromoterProfile(req: AuthRequest, res: Response) {
 export async function updatePromoterProfile(req: AuthRequest, res: Response) {
   if (!requirePromoter(req, res)) return;
   try {
-    const payoutPhoneRaw = normalizePhone(req.body?.payoutPhone);
-    if (!payoutPhoneRaw) return sendError(res, 'Payout number is required');
-    if (!isValidRwPhone(payoutPhoneRaw)) {
-      return sendError(res, 'Enter a valid Rwandan mobile money number');
+    const payoutPhoneRaw = normalizeRwPhone(req.body?.payoutPhone);
+    if (!payoutPhoneRaw) {
+      return sendError(res, 'Enter a valid Rwandan mobile money number, for example 788000007 or 0788000007');
     }
 
     const user = await User.findById(req.user!.userId);
     if (!user) return sendError(res, 'Account not found', 404);
+    if (user.promoterStatus === 'suspended') {
+      return sendError(res, 'Your promoter account is suspended, so the payout number cannot be changed', 403);
+    }
 
     const before = user.promoterPayoutPhone;
     user.promoterPayoutPhone = payoutPhoneRaw;
@@ -332,9 +338,7 @@ export async function getPromoterStats(req: AuthRequest, res: Response) {
       : 0;
     const monthEarnings = pendingEarnings[0]?.total || 0;
 
-    const minPayout = Number(
-      await getSetting<number>(PROMOTER_SETTINGS.MIN_PAYOUT, PROMOTER_DEFAULT_MIN_PAYOUT)
-    );
+    const available = Number(earnings.availableBalance || 0);
 
     return sendSuccess(res, {
       earnings,
@@ -352,9 +356,9 @@ export async function getPromoterStats(req: AuthRequest, res: Response) {
         total: m.total,
       })),
       recentCommissions: recentCommissions,
-      minPayout,
-      canRequestPayout:
-        earnings.availableBalance >= minPayout && earnings.availableBalance > 0,
+      // There is no threshold — anything above zero is paid out automatically.
+      minPayout: PROMOTER_MIN_PAYOUT_FLOOR,
+      canRequestPayout: available >= PROMOTER_MIN_PAYOUT_FLOOR,
     });
   } catch (error: any) {
     return sendError(res, error.message || 'Failed to load promoter stats', 500);
@@ -485,13 +489,17 @@ export async function listPromoterPayouts(req: AuthRequest, res: Response) {
   }
 }
 
-/** POST /promoter/payouts/request — queue a payout of the available balance. */
+/**
+ * POST /promoter/payouts/request
+ *
+ * Manual trigger for promoters who do not want to wait for the automatic run.
+ * Payouts happen automatically, so this is a convenience, not the primary path.
+ */
 export async function requestPromoterPayout(req: AuthRequest, res: Response) {
   if (!requirePromoter(req, res)) return;
   try {
     const promoterId = new Types.ObjectId(String(req.user!.userId));
-    const [minPayout, user, summary] = await Promise.all([
-      getSetting<number>(PROMOTER_SETTINGS.MIN_PAYOUT, PROMOTER_DEFAULT_MIN_PAYOUT),
+    const [user, summary] = await Promise.all([
       User.findById(req.user!.userId).select('promoterStatus promoterPayoutPhone phone'),
       getPromoterEarnings(promoterId),
     ]);
@@ -501,78 +509,47 @@ export async function requestPromoterPayout(req: AuthRequest, res: Response) {
       return sendError(res, 'Your promoter account is not active yet', 403);
     }
 
-    const amount = summary.availableBalance;
-    if (amount < Number(minPayout)) {
-      return sendError(
-        res,
-        `You need at least RWF ${Number(minPayout).toLocaleString()} available to request a payout`
-      );
-    }
-
-    // An in-flight payout blocks a second request.
-    const inFlight = await PromoterPayout.findOne({
-      promoter: promoterId,
-      status: { $in: ['pending', 'processing'] },
-    });
-    if (inFlight) {
-      return sendError(res, 'You already have a payout in progress', 409);
-    }
-
-    // Claim the eligible commissions by flipping them out of `earned` first;
-    // the conditional update is the concurrency guard.
-    const eligible = await PromoterCommission.find({
-      promoter: promoterId,
-      status: 'earned',
-    }).select('_id amount');
-
-    if (eligible.length === 0) {
+    const amount = Number(summary.availableBalance || 0);
+    // Any balance above zero can be withdrawn — there is no minimum.
+    if (amount < PROMOTER_MIN_PAYOUT_FLOOR) {
       return sendError(res, 'No earnings available to pay out', 400);
     }
 
-    const phone = user.promoterPayoutPhone || user.phone;
-    const reference = `PP-${Date.now().toString(36).toUpperCase()}`;
-
-    const payout = await PromoterPayout.create({
-      promoter: promoterId,
-      reference,
-      amount,
-      currency: 'RWF',
-      method: 'mom',
-      phone,
-      status: 'pending',
-      commissions: eligible.map((c) => c._id),
-      commissionCount: eligible.length,
-      breakdown: { gross: amount, reversed: 0, net: amount },
+    const payout = await queuePayout({
+      promoterId,
+      actorId: new Types.ObjectId(String(req.user!.userId)),
+      source: 'manual',
     });
 
-    const result = await PromoterCommission.updateMany(
-      { _id: { $in: eligible.map((c) => c._id) }, status: 'earned' },
-      { $set: { status: 'pending', payout: payout._id } }
-    );
-
-    // If another request won the race, roll the payout row back.
-    if (result.modifiedCount !== eligible.length) {
-      await PromoterPayout.deleteOne({ _id: payout._id });
-      return sendError(res, 'Another payout request is being processed', 409);
+    if (!payout) {
+      const inFlight = await PromoterPayout.findOne({
+        promoter: promoterId,
+        status: { $in: ['pending', 'processing'] },
+      });
+      return sendError(
+        res,
+        inFlight ? 'You already have a payout in progress' : 'No earnings available to pay out',
+        inFlight ? 409 : 400
+      );
     }
 
-    await AuditLog.create({
-      action: 'promoter.payout_requested',
-      entityType: 'PromoterPayout',
-      entityId: payout._id,
-      actor: req.user!.userId,
-      subject: promoterId.toString(),
-      after: { amount, reference, commissionCount: eligible.length },
-    }).catch(() => {});
+    // Send it now rather than leaving it queued: the whole promise of the
+    // promoter programme is that a balance is paid automatically, so a manual
+    // request that then waits up to a full sweep interval looks broken to the
+    // promoter watching the dashboard. The payout row is already claimed, so
+    // process that row instead of queueing a second one.
+    const result = await processPayout(payout._id);
 
     return sendSuccess(res, {
       payout: {
         id: payout._id,
-        reference,
-        amount,
-        status: payout.status,
+        reference: payout.reference,
+        amount: payout.amount,
+        status: result?.status ?? payout.status,
+        phone: maskPhone(payout.phone),
+        failureReason: result?.error,
       },
-    }, 'Payout requested');
+    }, result?.status === 'paid' ? 'Payout sent' : 'Payout requested');
   } catch (error: any) {
     return sendError(res, error.message || 'Failed to request payout', 500);
   }
@@ -588,7 +565,10 @@ export async function validateReferralCode(req: AuthRequest, res: Response) {
       return sendError(res, 'The promoter program is currently unavailable', 403);
     }
 
-    const promoter = await User.findOne({ promoterCode: code }).select('_id roles role promoterStatus');
+    // Shared resolver: codes are displayed hyphenated (`KT-A1B2C3`) but typed
+    // without one, and an exact match on the stripped string missed every real
+    // code. Attribution already used this lookup, so the two now agree.
+    const promoter = await resolvePromoterByCode(code);
     if (!promoter) return sendError(res, 'That promoter code was not found', 404);
 
     const isPromoter =
