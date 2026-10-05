@@ -48,7 +48,11 @@ docker_retry docker compose -f "$COMPOSE_FILE" pull || {
   docker-compose -f "$COMPOSE_FILE" pull
 }
 
-echo ">>> Recreating services"
+# Ensure durable Mongo data dir exists on the host (bind-mounted in compose).
+mkdir -p /opt/katisha/data/mongo
+
+echo ">>> Recreating services (never use 'down -v' — that deletes DB data)"
+# Only recreate api (and seed deps); keep mongodb volume/bind mount intact.
 docker compose -f "$COMPOSE_FILE" up -d
 
 echo ">>> Waiting for API health"

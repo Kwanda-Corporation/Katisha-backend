@@ -46,8 +46,7 @@ jobs:
           NODE_ENV: test
           JWT_SECRET: ci-test-secret
           JWT_REFRESH_SECRET: ci-test-refresh-secret
-          # MONGODB_URI env var is ignored — URI is hardcoded in env.ts.
-          # The 'mongodb' service above runs on localhost:27017 via --network host equivalent.
+          # Tests use the GitHub Actions mongo service published on localhost:27017.
           MONGODB_URI: mongodb://localhost:27017/katisha_test
 
       - name: Build
@@ -92,9 +91,8 @@ jobs:
         env:
           IMAGE: ${{ steps.image.outputs.name }}:ci
         run: |
-          # The MongoDB URI is hardcoded as mongodb://mongodb:27017/katisha in env.ts.
-          # We create a dedicated Docker network and run a container named 'mongodb'
-          # so the hostname resolves correctly from within the api-smoke container.
+          # API reads MONGODB_URI from the environment (see src/config/env.ts).
+          # Run mongo as hostname "mongodb" on a shared network so the URI resolves.
           docker network create katisha-smoke || true
           docker run -d --name mongodb --network katisha-smoke mongo:7
 
@@ -109,6 +107,7 @@ jobs:
 
           docker run -d --name api-smoke --network katisha-smoke \
             -e NODE_ENV=test \
+            -e MONGODB_URI=mongodb://mongodb:27017/katisha \
             -e JWT_SECRET=ci-test-secret-change-in-production-yes \
             -e JWT_REFRESH_SECRET=ci-test-refresh-secret-for-ci-only \
             -e CORS_ORIGIN=http://localhost:5173 \

@@ -27,6 +27,11 @@ if (process.env.NODE_ENV === 'production') {
   if (!process.env.PAWAPAY_PRODUCTION_TOKEN) {
     problems.push('PAWAPAY_PRODUCTION_TOKEN is missing');
   }
+  if (!process.env.MONGODB_URI) {
+    problems.push('MONGODB_URI is missing');
+  } else if (!process.env.MONGODB_URI.includes('@')) {
+    problems.push('MONGODB_URI must include credentials (user:pass@host) — unauthenticated Mongo is not allowed in production');
+  }
   if (problems.length > 0) {
     throw new Error(`[env] Refusing to start in production: ${problems.join('; ')}`);
   }
@@ -43,7 +48,14 @@ function requireEnv(key: string, minLength = 1): string {
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   port: parseInt(process.env.PORT || '5001', 10),
-  mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/vuduka',
+  // Prefer compose/runtime MONGODB_URI (must include auth in production).
+  mongodbUri:
+    process.env.MONGODB_URI ||
+    (process.env.NODE_ENV === 'production'
+      ? (() => {
+          throw new Error('MONGODB_URI is required in production');
+        })()
+      : 'mongodb://localhost:27017/katisha'),
   jwtSecret: process.env.JWT_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_SECRET is required in production'); })() : 'dev-secret-do-not-use-in-production'),
   jwtExpiry: process.env.JWT_EXPIRY || '24h',
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || (process.env.NODE_ENV === 'production' ? (() => { throw new Error('JWT_REFRESH_SECRET is required in production'); })() : 'dev-refresh-secret-do-not-use-in-production'),
