@@ -5,6 +5,7 @@ import User from '../models/User';
 import Referral from '../models/Referral';
 import PromoterCommission from '../models/PromoterCommission';
 import PromoterPayout from '../models/PromoterPayout';
+import PromoterLinkClick from '../models/PromoterLinkClick';
 import AuditLog from '../models/AuditLog';
 import Notification from '../models/Notification';
 import { sendSuccess, sendError } from '../utils/response';
@@ -292,6 +293,30 @@ export async function updatePromoterProfile(req: AuthRequest, res: Response) {
   }
 }
 
+/** POST /promoter/track-click — public; a visitor opened a promoter's link. */
+export async function trackLinkClick(req: any, res: Response) {
+  try {
+    const rawCode = String(req.body?.code || '').trim();
+    if (!rawCode) return sendError(res, 'A referral code is required');
+    const canonical = rawCode.toUpperCase();
+    const promoter = await User.findOne({
+      promoterCode: new RegExp(`^${canonical.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i'),
+      roles: 'promoter',
+      promoterStatus: 'active',
+    }).select('_id promoterCode');
+    if (!promoter) return sendSuccess(res, null, 'Ignored');
+    await PromoterLinkClick.create({
+      promoter: promoter._id,
+      code: canonical,
+      ip: req.ip,
+      userAgent: String(req.headers['user-agent'] || '').slice(0, 300),
+    });
+    return sendSuccess(res, null, 'Tracked');
+  } catch (error: any) {
+    return sendError(res, 'Failed to track click', 500);
+  }
+}
+
 /** GET /promoter/stats — dashboard counters. */
 export async function getPromoterStats(req: AuthRequest, res: Response) {
   if (!requirePromoter(req, res)) return;
@@ -300,7 +325,7 @@ export async function getPromoterStats(req: AuthRequest, res: Response) {
     const now = new Date();
     const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
 
-    const [earnings, referralCount, convertedCount, pendingEarnings, monthlyAgg, recentCommissions] =
+    const [earnings, referralCount, convertedCount, pendingEarnings, monthlyAgg, recentCommissions, linkClicks] =
       await Promise.all([
         getPromoterEarnings(promoterId),
         Referral.countDocuments({ promoter: promoterId }),
@@ -331,6 +356,7 @@ export async function getPromoterStats(req: AuthRequest, res: Response) {
           .select('amount status earnedAt booking')
           .populate('booking', 'referenceCode travelDate')
           .lean(),
+        PromoterLinkClick.countDocuments({ promoter: promoterId }),
       ]);
 
     const monthly = monthlyAgg.length > 0
@@ -349,6 +375,7 @@ export async function getPromoterStats(req: AuthRequest, res: Response) {
           ? Math.round((convertedCount / referralCount) * 100)
           : 0,
       },
+      linkClicks,
       thisMonth: { total: monthEarnings, count: pendingEarnings[0]?.count || 0 },
       trend: monthlyAgg.map((m: any) => ({
         year: m._id.year,
@@ -641,6 +668,14 @@ export async function listPromoterApplications(req: AuthRequest, res: Response) 
       User.countDocuments(filter),
     ]);
 
+    const referralCounts = await Referral.aggregate([
+      { $match: { promoter: { $in: users.map((u: any) => u._id) } } },
+      { $group: { _id: '$promoter', count: { $sum: 1 } } },
+    ]);
+    const referralCountByPromoter = new Map<string, number>(
+      referralCounts.map((r: any) => [String(r._id), r.count]),
+    );
+
     return sendSuccess(res, {
       applications: users.map((u: any) => ({
         id: u._id,
@@ -650,6 +685,7 @@ export async function listPromoterApplications(req: AuthRequest, res: Response) 
         status: u.promoterStatus,
         termsAcceptedAt: u.promoterTermsAcceptedAt,
         createdAt: u.createdAt,
+        referralCount: referralCountByPromoter.get(String(u._id)) ?? 0,
       })),
       pagination: { page, limit, total, pages: Math.ceil(total / limit) },
     });

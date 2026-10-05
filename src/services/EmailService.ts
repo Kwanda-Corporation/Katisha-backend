@@ -56,8 +56,13 @@ export function buildResetEmail(name: string, code: string): string {
       <h2>Password Reset</h2>
       <p>Hi ${name},</p>
       <p>Use the code below to reset your password:</p>
-      <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; text-align: center; padding: 16px; background: #f1f5f9; border-radius: 6px; margin: 16px 0;">
+      <div style="font-size: 28px; font-weight: bold; letter-spacing: 6px; text-align: center; padding: 16px; background: #f1f5f9; border-radius: 6px; margin: 16px 0; user-select: all; -webkit-user-select: all;">
         ${code}
+      </div>
+      <div style="text-align: center; margin-bottom: 16px;">
+        <button type="button" onclick="navigator.clipboard.writeText('${code}').then(function(){this.innerText='Copied!'}.bind(this))" style="padding: 10px 20px; background: #1D4ED8; color: white; border: none; border-radius: 6px; cursor: pointer; font-size: 14px;">
+          Copy Code
+        </button>
       </div>
       <p style="color: #64748b; font-size: 13px;">This code expires in 15 minutes.</p>
     </div>

@@ -4,6 +4,7 @@ import {
   getPromoterProfile,
   updatePromoterProfile,
   getPromoterStats,
+  trackLinkClick,
   listPromoterReferrals,
   listPromoterEarnings,
   listPromoterPayouts,
@@ -24,6 +25,7 @@ const router = Router();
 // optional here: `setupPromoter` branches on `req.user`.
 router.post('/setup', registerLimiter, optionalAuth, setupPromoter);
 router.get('/validate-code', optionalAuth, validateReferralCode);
+router.post('/track-click', trackLinkClick);
 
 /* ---- Promoter self-service ---- */
 

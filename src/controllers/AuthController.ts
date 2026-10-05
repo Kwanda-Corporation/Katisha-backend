@@ -561,7 +561,7 @@ export async function forgotPassword(req: Request, res: Response) {
       return sendSuccess(res, null, 'If the email exists, a reset code has been sent');
     }
 
-    const resetCode = crypto.randomBytes(24).toString('hex');
+    const resetCode = crypto.randomInt(0, 1000000).toString().padStart(6, '0');
     user.resetPasswordToken = resetCode;
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
