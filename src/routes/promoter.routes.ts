@@ -15,7 +15,7 @@ import {
   reviewPromoterApplication,
 } from '../controllers/PromoterController';
 import { authenticate, authorize, optionalAuth } from '../middlewares/auth';
-import { registerLimiter } from '../middlewares/rateLimiter';
+import { registerLimiter, trackClickLimiter } from '../middlewares/rateLimiter';
 
 const router = Router();
 
@@ -25,7 +25,7 @@ const router = Router();
 // optional here: `setupPromoter` branches on `req.user`.
 router.post('/setup', registerLimiter, optionalAuth, setupPromoter);
 router.get('/validate-code', optionalAuth, validateReferralCode);
-router.post('/track-click', trackLinkClick);
+router.post('/track-click', trackClickLimiter, trackLinkClick);
 
 /* ---- Promoter self-service ---- */
 

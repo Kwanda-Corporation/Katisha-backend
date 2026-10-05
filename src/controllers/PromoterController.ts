@@ -296,7 +296,7 @@ export async function updatePromoterProfile(req: AuthRequest, res: Response) {
 /** POST /promoter/track-click — public; a visitor opened a promoter's link. */
 export async function trackLinkClick(req: any, res: Response) {
   try {
-    const rawCode = String(req.body?.code || '').trim();
+    const rawCode = String(req.body?.code || '').trim().slice(0, 32);
     if (!rawCode) return sendError(res, 'A referral code is required');
     const canonical = rawCode.toUpperCase();
     const promoter = await User.findOne({

@@ -48,6 +48,14 @@ export const changePasswordLimiter = isTest ? noopLimiter : rateLimit({
   legacyHeaders: false,
 });
 
+export const trackClickLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 60 * 1000,
+  max: 30,
+  message: { success: false, message: 'Too many requests' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 export const sitemapRateLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 100,
