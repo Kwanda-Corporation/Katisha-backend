@@ -75,6 +75,11 @@ export interface IBooking extends Document {
   pickupDistrict?: string;
   pickupDescription?: string;
   contactPhone?: string;
+  /* ---- Promoter attribution (frozen at booking time) ---- */
+  promoter?: mongoose.Types.ObjectId;
+  referral?: mongoose.Types.ObjectId;
+  /** Referral code as submitted, kept even when the attribution was rejected. */
+  referralCode?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -156,6 +161,9 @@ const bookingSchema = new Schema<IBooking>(
     pickupDistrict: { type: String },
     pickupDescription: { type: String },
     contactPhone: { type: String },
+    promoter: { type: Schema.Types.ObjectId, ref: 'User', index: true },
+    referral: { type: Schema.Types.ObjectId, ref: 'Referral' },
+    referralCode: { type: String, trim: true, uppercase: true },
   },
   { timestamps: true }
 );

@@ -3,7 +3,12 @@ import { Request, Response, NextFunction } from 'express';
 
 const noopLimiter = (_req: Request, _res: Response, next: NextFunction) => next();
 
-const isTest = process.env.NODE_ENV === 'test';
+// Jest sets NODE_ENV=test, but `config/env` loads `.env` with `override: true`
+// and this machine's `.env` pins NODE_ENV=development, so the env var alone let
+// the real limiters run during tests (the 4th registration in a suite got a
+// 429). JEST_WORKER_ID is set by Jest and cannot be clobbered by dotenv.
+const isTest =
+  process.env.NODE_ENV === 'test' || process.env.JEST_WORKER_ID !== undefined;
 
 export const loginLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -30,6 +35,19 @@ export const forgotPasswordLimiter = isTest ? noopLimiter : rateLimit({
   legacyHeaders: false,
 });
 
+/**
+ * Guards authenticated password changes. The endpoint already requires the
+ * current password, so this only bounds how fast an attacker holding a session
+ * token can cycle guesses. Failed attempts count against the budget.
+ */
+export const changePasswordLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { success: false, message: 'Too many password change attempts. Try again in 15 minutes.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
 export const sitemapRateLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 100,
@@ -42,6 +60,19 @@ export const apiLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 60 * 1000,
   max: 100,
   message: { success: false, message: 'Too many requests, please try again later' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+/**
+ * Guards the manual payout endpoint. This is not just abuse protection — it is
+ * what makes the payout PIN non-brute-forceable. Failed attempts are counted
+ * (no skipSuccessfulRequests) so a wrong PIN burns budget too.
+ */
+export const payoutLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  message: { success: false, message: 'Too many payout attempts. Locked out for 15 minutes — contact an administrator if this was not you.' },
   standardHeaders: true,
   legacyHeaders: false,
 });

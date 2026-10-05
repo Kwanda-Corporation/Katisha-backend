@@ -1,15 +1,25 @@
 import { Router } from 'express';
 import { authenticate, authorize } from '../middlewares/auth';
+import { payoutLimiter } from '../middlewares/rateLimiter';
 import {
   getPayoutSummary,
   updatePayoutPhone,
-  runPayoutNow,
+  getPayableBookings,
+  executeManualPayout,
 } from '../controllers/AccountingController';
 
 const router = Router();
 
 router.get('/payouts/summary', authenticate, authorize('system_admin'), getPayoutSummary);
+router.get('/payouts/payable', authenticate, authorize('system_admin'), getPayableBookings);
 router.put('/payouts/phone', authenticate, authorize('system_admin'), updatePayoutPhone);
-router.post('/payouts/run', authenticate, authorize('system_admin'), runPayoutNow);
+// Payouts are manual and PIN-gated. payoutLimiter keeps the PIN unguessable.
+router.post(
+  '/payouts/execute',
+  authenticate,
+  authorize('system_admin'),
+  payoutLimiter,
+  executeManualPayout
+);
 
 export default router;

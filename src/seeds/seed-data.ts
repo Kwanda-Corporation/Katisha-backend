@@ -62,6 +62,36 @@ export const SEED_SETTINGS: SeedSetting[] = [
     value: 'mom',
     description: 'Mobile money operator used for payouts to the system phone',
   },
+  {
+    key: 'promoter_enabled',
+    value: true,
+    description: 'Master switch for the promoter/referral program. When false, new signups are rejected and commission capture is skipped.',
+  },
+  {
+    key: 'promoter_auto_approve',
+    value: false,
+    description: 'Approve promoter applications immediately instead of queueing them for admin review',
+  },
+  {
+    key: 'promoter_commission_rate',
+    value: 25,
+    description: 'Promoter commission as a percentage of the booking netSystemFee. Applied rate is frozen onto each commission row.',
+  },
+  {
+    key: 'promoter_min_payout',
+    value: 1,
+    description: 'Retired. Promoter balances are paid out in full whatever the amount, so this can no longer gate a payout. Kept only so existing rows can be migrated.',
+  },
+  {
+    key: 'promoter_payout_min_days',
+    value: 0,
+    description: 'Retired. Payouts are no longer held for a refund-protection window; they run automatically as soon as a commission is earned.',
+  },
+  {
+    key: 'promoter_payout_enabled',
+    value: true,
+    description: 'Master switch for automated promoter payout execution.',
+  },
 ];
 
 export const SEED_AGENCIES: SeedAgency[] = [

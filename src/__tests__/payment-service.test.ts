@@ -10,9 +10,10 @@ import mongoose from 'mongoose';
 import axios from 'axios';
 import { PaymentService } from '../services/PaymentService';
 
+// See api.test.ts: importing services loads `.env.development` (Atlas), so the
+// test database URI must be set explicitly rather than inherited.
 const MONGO_URI =
-  process.env.MONGODB_URI?.replace(/\/[^/?]+(\?)/, '/vuduka_paytest$1') ||
-  'mongodb://localhost:27017/vuduka_paytest';
+  process.env.TEST_MONGO_URI || 'mongodb://localhost:27017/vuduka_paytest';
 
 jest.mock('axios', () => {
   const post = jest.fn();

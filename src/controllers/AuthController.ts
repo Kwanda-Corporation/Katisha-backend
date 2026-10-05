@@ -4,8 +4,11 @@ import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
 import User from '../models/User';
 import Agency from '../models/Agency';
+import AuditLog from '../models/AuditLog';
 import { generateAccessToken, generateRefreshToken, verifyRefreshToken } from '../utils/jwt';
 import { sendSuccess, sendError } from '../utils/response';
+import { toAuthUser, effectiveRoles } from '../utils/authUser';
+import { normalizeRwPhone, rwPhoneLookupVariants } from '../utils/phone';
 import { AuthRequest } from '../middlewares/auth';
 import { sendEmail, buildSetupEmail, buildResetEmail } from '../services/EmailService';
 import { env } from '../config/env';
@@ -13,16 +16,21 @@ import { env } from '../config/env';
 export async function register(req: Request, res: Response) {
   try {
     const { username: inputUsername, password, name, phone, language } = req.body;
-    const username = inputUsername || phone.replace(/\D/g, '');
+    const username = inputUsername || String(phone ?? '').replace(/\D/g, '');
 
     if (!password || !name || !phone) {
       return sendError(res, 'Password, name, and phone are required');
     }
 
+    // Store one canonical spelling so duplicate checks and logins agree.
+    const canonicalPhone = normalizeRwPhone(phone) || String(phone).trim();
+
+    const phoneVariants = rwPhoneLookupVariants(canonicalPhone);
+
     const existing = await User.findOne({
       $or: [
         { username: username.toLowerCase() },
-        { phone },
+        ...(phoneVariants.length ? [{ phone: { $in: phoneVariants } }] : [{ phone: canonicalPhone }]),
       ],
     });
     if (existing) {
@@ -35,7 +43,7 @@ export async function register(req: Request, res: Response) {
       username: username.toLowerCase(),
       password: hashedPassword,
       name,
-      phone,
+      phone: canonicalPhone,
       role: 'user',
       language: language || 'en',
     });
@@ -48,7 +56,7 @@ export async function register(req: Request, res: Response) {
     await user.save();
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      user: toAuthUser(user),
       accessToken,
       refreshToken,
     }, 'Account created successfully', 201);
@@ -136,7 +144,7 @@ export async function googleAuth(req: Request, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
       needsProfile: !user.phone,
@@ -157,12 +165,16 @@ export async function completeProfile(req: AuthRequest, res: Response) {
     const user = await User.findById(req.user?.userId);
     if (!user) return sendError(res, 'User not found', 404);
 
-    const existingPhone = await User.findOne({ phone: user.phone ? user.phone : normalizedPhone, _id: { $ne: user._id } });
-    if (existingPhone && existingPhone.phone === normalizedPhone) {
+    const variants = rwPhoneLookupVariants(normalizedPhone);
+    const existingPhone = await User.findOne({
+      _id: { $ne: user._id },
+      ...(variants.length ? { phone: { $in: variants } } : { phone: normalizedPhone }),
+    });
+    if (existingPhone) {
       return sendError(res, 'This phone number is already registered');
     }
 
-    user.phone = normalizedPhone;
+    user.phone = normalizeRwPhone(normalizedPhone) || normalizedPhone;
     user.role = 'user';
     await user.save();
 
@@ -178,7 +190,7 @@ export async function completeProfile(req: AuthRequest, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Profile completed successfully');
@@ -195,8 +207,8 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
       return sendError(res, 'Name, email, and role are required');
     }
 
-    if (!['agency_admin', 'agent', 'pickup_agent'].includes(role)) {
-      return sendError(res, 'Role must be agency_admin, agent, or pickup_agent');
+    if (!['agency_admin', 'agent', 'pickup_agent', 'promoter'].includes(role)) {
+      return sendError(res, 'Role must be agency_admin, agent, pickup_agent, or promoter');
     }
 
     const existing = await User.findOne({ email: email.toLowerCase() });
@@ -219,6 +231,7 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     } else if (role === 'pickup_agent') {
       agency = agencyId || req.user?.agency;
     }
+    // 'promoter' is agency-less by design.
 
     const user = await User.create({
       name,
@@ -238,7 +251,7 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     await sendEmail(email, 'Set up your Katisha account', buildSetupEmail(name, setupUrl));
 
     return sendSuccess(res, {
-      user: { id: user._id, name: user.name, email: user.email, role: user.role },
+      user: { id: user._id, name: user.name, email: user.email, role: user.role, roles: effectiveRoles(user) },
       setupUrl,
       setupToken,
     }, 'User created. Invitation will be sent to their email.', 201);
@@ -307,7 +320,7 @@ export async function setupAccount(req: Request, res: Response) {
     await user.save();
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language },
+      user: toAuthUser(user),
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Account setup complete', 201);
@@ -324,9 +337,17 @@ export async function login(req: Request, res: Response) {
       return sendError(res, 'Phone and password are required');
     }
 
+    // Sign-in accepts any spelling of the number (`788000007`, `0788000007`,
+    // `250788000007`, `+250 788 000 007`), so match every stored form.
+    const phoneVariants = rwPhoneLookupVariants(identifier);
+    const trimmed = String(identifier).trim();
+
     const user = await User.findOne({
-      phone: identifier,
       isActive: true,
+      $or: [
+        ...(phoneVariants.length ? [{ phone: { $in: phoneVariants } }] : []),
+        { username: trimmed.toLowerCase() },
+      ],
     });
     if (!user) {
       return sendError(res, 'Invalid credentials');
@@ -373,7 +394,7 @@ export async function login(req: Request, res: Response) {
     }
 
     return sendSuccess(res, {
-      user: { id: user._id, username: user.username, name: user.name, phone: user.phone, role: user.role, language: user.language, agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
+      user: { ...toAuthUser(user), agency, loyaltyPoints: user.loyaltyPoints, freeTickets: user.freeTickets, bookingCount: user.bookingCount },
       accessToken,
       refreshToken: refreshTokenVal,
     }, 'Login successful');
@@ -455,6 +476,79 @@ export async function updateProfile(req: AuthRequest, res: Response) {
   }
 }
 
+/**
+ * PATCH /auth/change-password
+ *
+ * Requires the current password so a stolen session token alone cannot lock the
+ * real owner out. On success the refresh token is rotated, which invalidates any
+ * session that is already in flight elsewhere, and returns a fresh access token
+ * so the caller stays signed in without a re-login.
+ */
+export async function changePassword(req: AuthRequest, res: Response) {
+  try {
+    const { currentPassword, newPassword, confirmPassword } = req.body || {};
+
+    if (!currentPassword || !newPassword) {
+      return sendError(res, 'Your current password and a new password are required');
+    }
+    if (String(newPassword).length < 8) {
+      return sendError(res, 'New password must be at least 8 characters');
+    }
+    if (String(newPassword).length > 128) {
+      return sendError(res, 'New password must be at most 128 characters');
+    }
+    if (confirmPassword !== undefined && confirmPassword !== newPassword) {
+      return sendError(res, 'The two new passwords do not match');
+    }
+    if (currentPassword === newPassword) {
+      return sendError(res, 'Your new password must be different from the current one');
+    }
+
+    const user = await User.findById(req.user?.userId);
+    if (!user) return sendError(res, 'Account not found', 404);
+    if (!user.isActive) return sendError(res, 'This account has been deactivated', 403);
+
+    const isMatch = await bcrypt.compare(currentPassword, user.password);
+    if (!isMatch) {
+      return sendError(res, 'Your current password is incorrect', 401);
+    }
+
+    user.password = await bcrypt.hash(String(newPassword), 12);
+    // Floored to the second so the access token minted below is not treated as
+    // stale by `authenticate` on its very first request.
+    user.passwordChangedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
+    // Clear the failed-attempt lock state so a legitimately signed-in user is
+    // not left locked out by earlier typos.
+    user.failedLoginAttempts = 0;
+    user.lockedUntil = undefined;
+    user.resetPasswordToken = undefined;
+    user.resetPasswordExpires = undefined;
+
+    const payload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
+    const accessToken = generateAccessToken(payload);
+    // Rotating the refresh token logs out every other session for this account.
+    user.refreshToken = generateRefreshToken(payload);
+    await user.save();
+
+    await AuditLog.create({
+      action: 'auth.password_changed',
+      entityType: 'User',
+      entityId: user._id,
+      actor: user._id,
+      subject: user.username,
+      ip: req.ip,
+    }).catch(() => {});
+
+    return sendSuccess(
+      res,
+      { accessToken, refreshToken: user.refreshToken },
+      'Password changed successfully'
+    );
+  } catch (error: any) {
+    return sendError(res, error.message || 'Failed to change password', 500);
+  }
+}
+
 export async function forgotPassword(req: Request, res: Response) {
   try {
     const { email } = req.body;
@@ -521,6 +615,9 @@ export async function resetPassword(req: Request, res: Response) {
     }
 
     user.password = await bcrypt.hash(password, 12);
+    // A reset is usually a response to a compromised account, so it must end
+    // existing sessions too — not just the refresh token.
+    user.passwordChangedAt = new Date(Math.floor(Date.now() / 1000) * 1000);
     user.resetPasswordToken = undefined;
     user.resetPasswordExpires = undefined;
     await user.save();

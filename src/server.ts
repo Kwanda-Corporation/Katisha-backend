@@ -11,8 +11,9 @@ import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
-import { startPayoutScheduler, stopPayoutScheduler } from './services/PayoutService';
+import { startPayoutReconciler, stopPayoutReconciler } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
+import { startPromoterPayoutScheduler, stopPromoterPayoutScheduler } from './services/PayoutCommissionService';
 import pawaPayRoutes from './routes/pawapay.routes';
 import { apiLimiter } from './middlewares/rateLimiter';
 import { validateInput } from './middlewares/validate';
@@ -87,8 +88,9 @@ async function start() {
   initSocket(httpServer);
 
   startTicketCleanup();
-  startPayoutScheduler();
+  startPayoutReconciler();
   startDepositVerifier();
+  startPromoterPayoutScheduler();
 
 
   httpServer.listen(env.port, () => {
@@ -105,8 +107,9 @@ async function shutdown(signal: string) {
   console.log(`[Server] Received ${signal}, shutting down gracefully...`);
   try {
     stopTicketCleanup();
-    stopPayoutScheduler();
+    stopPayoutReconciler();
     stopDepositVerifier();
+    stopPromoterPayoutScheduler();
     closeSocket();
     httpServer.close();
     await mongoose.disconnect();

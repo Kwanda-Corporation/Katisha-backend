@@ -12,13 +12,23 @@ const PROVIDER_MAP: Record<string, string> = {
 const toMsisdn = (phone: string): string => phone.replace(/[^0-9]/g, '');
 
 /** Extract the real pawaPay reason (failureReason / errorMessage) instead of masking it. */
+/**
+ * Normalise a provider failure into a single readable message.
+ *
+ * pawaPay reports the machine-readable reason in `failureReason.failureCode` and
+ * the human text in `failureReason.failureMessage`. The code is kept as a
+ * `CODE: message` prefix because callers decide permanent-vs-transient purely
+ * by matching codes against the message — dropping the code here would make
+ * every provider rejection look retryable and strand promoter balances.
+ */
 function errorMessage(error: any, fallback: string): string {
   const data = error?.response?.data;
   const reason = data?.failureReason;
+  const code = reason?.failureCode;
   const candidate =
     reason?.failureMessage || data?.errorMessage || data?.message || error?.message;
   if (candidate && !/^Request failed with status code/.test(candidate)) {
-    return candidate;
+    return code && !String(candidate).includes(code) ? `${code}: ${candidate}` : String(candidate);
   }
   return fallback;
 }

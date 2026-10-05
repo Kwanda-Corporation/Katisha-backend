@@ -3,8 +3,8 @@
  *
  * Legacy roles from the old system (`parent`, `driver`, `doctor`, empty,
  * unknown, etc.) are collapsed to `user`. Functional roles used elsewhere in
- * the app — `agent`, `system_admin`, `agency_admin`, `pickup_agent` — are
- * NEVER touched, so production keeps working.
+ * the app — `agent`, `system_admin`, `agency_admin`, `pickup_agent`,
+ * `promoter` — are NEVER touched, so production keeps working.
  *
  * SAFETY:
  *  - Only ever writes the `role` field. Never deletes or changes other data.
@@ -19,7 +19,8 @@
 require('dotenv').config({ path: require('path').join(__dirname, '..', '.env.production') });
 const mongoose = require('mongoose');
 
-const ALLOWED_ROLES = ['user', 'agent', 'system_admin', 'agency_admin', 'pickup_agent'];
+/** Must stay in sync with USER_ROLES in src/models/User.ts. */
+const ALLOWED_ROLES = ['user', 'agent', 'system_admin', 'agency_admin', 'pickup_agent', 'promoter'];
 const DRY_RUN = process.env.DRY_RUN === '1';
 
 async function main() {

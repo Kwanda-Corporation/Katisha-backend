@@ -1,9 +1,16 @@
 import dotenv from 'dotenv';
 import path from 'path';
 
-const envFile = process.env.NODE_ENV === 'production' ? '.env.production' : '.env.development';
+const isProduction = process.env.NODE_ENV === 'production';
+const envFile = isProduction ? '.env.production' : '.env.development';
 dotenv.config({ path: path.resolve(__dirname, '../../', envFile) });
-dotenv.config({ path: path.resolve(__dirname, '../../', '.env') });
+// `.env` holds this machine's local overrides. dotenv never overwrites a key
+// that is already set, so without `override` the shared `.env.development`
+// always won and local edits to `.env` silently did nothing. Production keeps
+// `.env.production` authoritative and never lets `.env` override it.
+if (!isProduction) {
+  dotenv.config({ path: path.resolve(__dirname, '../../', '.env'), override: true });
+}
 
 if (process.env.NODE_ENV === 'production') {
   const problems: string[] = [];
@@ -71,7 +78,22 @@ export const env = {
   momoMerchantCode: process.env.MOMO_MERCHANT_CODE || '2228178',
   momoMerchantName: process.env.MOMO_MERCHANT_NAME || 'Manzi Alpe',
   momoUssdTemplate: process.env.MOMO_USSD_TEMPLATE || '*182*8*1*{{code}}*{{amount}}#',
+  /**
+   * PIN required to release money from the platform wallet. Payouts are manual
+   * only, so this is the single control standing between a compromised admin
+   * session and a real disbursement. Empty disables payouts entirely (fail
+   * closed) rather than falling back to a guessable default.
+   */
+  payoutPin: process.env.PAYOUT_PIN || '',
   pawapayDepositFeeRate: parseFloat(process.env.PAWAPAY_DEPOSIT_FEE_RATE || '0.018791'),
   pawapayPayoutFeeRate: parseFloat(process.env.PAWAPAY_PAYOUT_FEE_RATE || '0.01'),
   pawapayPayoutFixed: parseFloat(process.env.PAWAPAY_PAYOUT_FIXED || '60'),
 };
+
+if (!env.payoutPin) {
+  // Not fatal — the API still serves everything else — but payouts cannot run
+  // until the PIN is set, so make that impossible to miss.
+  console.warn(
+    '[env] PAYOUT_PIN is not set. Manual payouts are DISABLED and /accounting/payouts/execute will return 503.',
+  );
+}

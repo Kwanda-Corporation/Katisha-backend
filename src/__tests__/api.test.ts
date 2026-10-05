@@ -4,6 +4,8 @@ process.env.JWT_EXPIRY = '1h';
 process.env.JWT_REFRESH_EXPIRY = '7d';
 process.env.GOOGLE_CLIENT_ID = '';
 process.env.NODE_ENV = 'test';
+process.env.PAYMENT_ENV = 'sandbox';
+process.env.PAYOUT_PIN = '20071982';
 
 import express from 'express';
 import request from 'supertest';
@@ -12,7 +14,15 @@ import routes from '../routes';
 import pawaPayRoutes from '../routes/pawapay.routes';
 
 let app: express.Express;
-const MONGO_URI = process.env.MONGODB_URI?.replace(/\/[^/?]+(\?)/, '/vuduka_test$1') || 'mongodb://localhost:27017/vuduka_test';
+/**
+ * Importing `../routes` pulls in `config/env`, which loads `.env.development`
+ * and points MONGODB_URI at Atlas. Rewriting only the database name still left
+ * the Atlas hosts in the URI, so the suite hung on server selection whenever
+ * this machine's IP was not whitelisted. Tests must use a local, disposable
+ * database unless TEST_MONGO_URI says otherwise.
+ */
+const MONGO_URI =
+  process.env.TEST_MONGO_URI || 'mongodb://localhost:27017/vuduka_test';
 
 beforeAll(async () => {
   await mongoose.connect(MONGO_URI);
@@ -350,5 +360,189 @@ describe('pawaPay payout callback', () => {
 
     const freshBatch = await PayoutBatch.findById(batch._id);
     expect(freshBatch?.status).toBe('completed');
+  });
+});
+
+describe('manual payouts (PIN gated)', () => {
+  const Booking = mongoose.model('Booking');
+  const User = mongoose.model('User');
+  const AuditLog = mongoose.model('AuditLog');
+
+  const ADMIN_PHONE = '250789000001';
+  const ADMIN_PASSWORD = 'AdminPass123!';
+  let adminToken: string;
+  let bookingId: string;
+  let referenceCode: string;
+
+  beforeAll(async () => {
+    const bcrypt = require('bcryptjs');
+    await User.create({
+      username: 'payout-admin',
+      name: 'Payout Admin',
+      email: 'payout-admin@katisha.today',
+      phone: ADMIN_PHONE,
+      password: await bcrypt.hash(ADMIN_PASSWORD, 4),
+      role: 'system_admin',
+      roles: ['user', 'system_admin'],
+      isActive: true,
+    });
+
+    const login = await request(app)
+      .post('/api/auth/login')
+      .send({ identifier: ADMIN_PHONE, password: ADMIN_PASSWORD });
+    expect(login.status).toBe(200);
+    adminToken = login.body.data.accessToken;
+  });
+
+  beforeEach(async () => {
+    await Booking.deleteMany({ referenceCode: /^BOK-MANUAL/ });
+    await AuditLog.deleteMany({ action: /payout/ });
+    referenceCode = `BOK-MANUAL-${Date.now()}`;
+    const b = await Booking.create({
+      agency: new mongoose.Types.ObjectId(),
+      route: new mongoose.Types.ObjectId(),
+      journeyType: 'east_africa',
+      origin: 'Kigali',
+      destination: 'Musanze',
+      travelDate: new Date('2026-12-01T08:00:00Z'),
+      travelTime: '08:00',
+      seats: 1,
+      passengerDetails: [{ name: 'Manual Payout Tester', phone: '+250788123456' }],
+      totalAmount: 5000,
+      payoutAmount: 5000,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      payoutStatus: 'pending_disbursement',
+      referenceCode,
+    });
+    bookingId = String(b._id);
+  });
+
+  it('rejects a wrong PIN with 403 and sends nothing', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/execute')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ bookingIds: [bookingId], phoneNumber: '250783456789', pin: '11111111' });
+
+    expect(res.status).toBe(403);
+    expect(res.body.ok).toBe(false);
+    expect(res.body.message).toMatch(/incorrect payout pin/i);
+
+    const booking = await Booking.findById(bookingId);
+    expect(booking?.payoutStatus).toBe('pending_disbursement');
+    // The attempt is recorded so a probing pattern is visible.
+    const audit = await AuditLog.findOne({ action: 'payout.pin_rejected' });
+    expect(audit).toBeTruthy();
+    expect(audit?.after?.bookingCount).toBe(1);
+  });
+
+  it('rejects a missing PIN', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/execute')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ bookingIds: [bookingId], phoneNumber: '250783456789' });
+
+    expect(res.status).toBe(403);
+    expect((await Booking.findById(bookingId))?.payoutStatus).toBe('pending_disbursement');
+  });
+
+  it('rejects a correct PIN when the phone number is invalid', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/execute')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ bookingIds: [bookingId], phoneNumber: 'not-a-phone', pin: '20071982' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/phone/i);
+    expect((await Booking.findById(bookingId))?.payoutStatus).toBe('pending_disbursement');
+  });
+
+  it('rejects an empty selection', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/execute')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({ bookingIds: [], phoneNumber: '250783456789', pin: '20071982' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toMatch(/at least one/i);
+  });
+
+  it('requires authentication', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/execute')
+      .send({ bookingIds: [bookingId], phoneNumber: '250783456789', pin: '20071982' });
+    expect(res.status).toBe(401);
+  });
+
+  it('lists payable bookings and excludes ones that must not be paid', async () => {
+    // A booking that looks paid but is not yet disbursable must not appear.
+    await Booking.create({
+      agency: new mongoose.Types.ObjectId(),
+      route: new mongoose.Types.ObjectId(),
+      journeyType: 'east_africa',
+      origin: 'Kigali',
+      destination: 'Musanze',
+      travelDate: new Date('2026-12-01T08:00:00Z'),
+      travelTime: '08:00',
+      seats: 1,
+      passengerDetails: [{ name: 'Not Payable', phone: '+250788000000' }],
+      totalAmount: 5000,
+      payoutAmount: 5000,
+      status: 'pending',
+      paymentStatus: 'paid',
+      payoutStatus: 'pending_disbursement',
+      referenceCode: `BOK-MANUAL-NOTPAYABLE-${Date.now()}`,
+    });
+    // Already disbursed — paying it again would be a double payment.
+    await Booking.create({
+      agency: new mongoose.Types.ObjectId(),
+      route: new mongoose.Types.ObjectId(),
+      journeyType: 'east_africa',
+      origin: 'Kigali',
+      destination: 'Musanze',
+      travelDate: new Date('2026-12-01T08:00:00Z'),
+      travelTime: '08:00',
+      seats: 1,
+      passengerDetails: [{ name: 'Already Paid', phone: '+250788000001' }],
+      totalAmount: 5000,
+      payoutAmount: 5000,
+      status: 'confirmed',
+      paymentStatus: 'paid',
+      payoutStatus: 'disbursed',
+      referenceCode: `BOK-MANUAL-PAID-${Date.now()}`,
+    });
+
+    const res = await request(app)
+      .get('/api/accounting/payouts/payable')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    const bookings = res.body.data.bookings as Array<{ referenceCode: string; amount: number }>;
+    const codes = bookings.map((b) => b.referenceCode);
+    expect(codes).toContain(referenceCode);
+    expect(codes.some((c) => c.includes('NOTPAYABLE'))).toBe(false);
+    expect(codes.some((c) => c.includes('MANUAL-PAID'))).toBe(false);
+    const mine = bookings.find((b) => b.referenceCode === referenceCode)!;
+    expect(mine.amount).toBe(5000);
+  });
+
+  it('reports manual mode and whether a PIN is configured', async () => {
+    const res = await request(app)
+      .get('/api/accounting/payouts/summary')
+      .set('Authorization', `Bearer ${adminToken}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.payoutMode).toBe('manual');
+    expect(res.body.data.pinConfigured).toBe(true);
+    // The old nightly endpoint is gone.
+    expect(res.body.data).not.toHaveProperty('nextRunAt');
+  });
+
+  it('no longer exposes the nightly payout trigger', async () => {
+    const res = await request(app)
+      .post('/api/accounting/payouts/run')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({});
+    expect(res.status).toBe(404);
   });
 });
