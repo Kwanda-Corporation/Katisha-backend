@@ -24,7 +24,9 @@ async function computeEffectiveTimes(routeId: string, travelDate: Date): Promise
   ]);
 
   if (weekly.length === 0 && overrides.length === 0) {
-    return { configured: false, times: [] };
+    const route = await Route.findById(routeId).select('departureTimes');
+    const defaults = Array.isArray(route?.departureTimes) ? route!.departureTimes! : [];
+    return { configured: defaults.length > 0, times: defaults.slice().sort() };
   }
 
   const times = new Set(weekly.map(w => w.travelTime));
@@ -44,6 +46,22 @@ export async function getWeeklySchedules(req: AuthRequest, res: Response) {
     if (agencyId) filter.agency = agencyId;
 
     const weekly = await RouteSchedule.find(filter).sort({ dayOfWeek: 1, travelTime: 1 });
+    if (routeId) {
+      const route = await Route.findById(routeId).select('departureTimes');
+      const defaults = Array.isArray(route?.departureTimes) ? route!.departureTimes! : [];
+      if (defaults.length > 0) {
+        const explicitDays = new Set(weekly.map(w => w.dayOfWeek));
+        const merged: any[] = [...weekly];
+        for (let d = 0; d <= 6; d++) {
+          if (explicitDays.has(d)) continue;
+          for (const t of defaults) {
+            merged.push({ dayOfWeek: d, travelTime: t, source: 'route-default' });
+          }
+        }
+        merged.sort((a, b) => (a.dayOfWeek ?? 0) - (b.dayOfWeek ?? 0) || String(a.travelTime).localeCompare(String(b.travelTime)));
+        return sendSuccess(res, { weekly: merged });
+      }
+    }
     return sendSuccess(res, { weekly });
   } catch (error: any) {
     return sendError(res, error.message, 500);

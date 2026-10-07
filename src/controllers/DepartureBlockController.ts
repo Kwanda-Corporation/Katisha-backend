@@ -207,7 +207,8 @@ export async function getDepartureSchedule(req: AuthRequest, res: Response) {
     }
 
     const departures = routes.map(route => {
-      const timeSlots = scheduledByRoute.get(route._id.toString()) || DEFAULT_TIME_SLOTS;
+      const timeSlots = scheduledByRoute.get(route._id.toString())
+        || (Array.isArray(route.departureTimes) && route.departureTimes.length > 0 ? route.departureTimes.slice().sort() : DEFAULT_TIME_SLOTS);
       
       const todayBookings = Booking.aggregate([
         {
