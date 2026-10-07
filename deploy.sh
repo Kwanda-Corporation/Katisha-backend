@@ -61,7 +61,7 @@ for i in $(seq 1 30); do
   if docker exec $(docker compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
     echo ">>> API is healthy"
     docker compose -f "$COMPOSE_FILE" ps
-    docker image prune -f
+    docker image prune -f || true
     echo ">>> Deploy finished"
     exit 0
   fi
