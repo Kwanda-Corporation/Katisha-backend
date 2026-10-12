@@ -24,7 +24,14 @@ export async function getAdminDashboard(req: AuthRequest, res: Response) {
       }),
       Booking.aggregate([
         { $match: { paymentStatus: 'paid' } },
-        { $group: { _id: null, total: { $sum: '$totalAmount' } } },
+        {
+          $group: {
+            _id: null,
+            ticketPrice: { $sum: '$totalAmount' },
+            serviceFee: { $sum: '$systemFee' },
+            processingFee: { $sum: '$paymentFee' },
+          },
+        },
       ]),
       Booking.aggregate([
         { $group: { _id: '$agency', count: { $sum: 1 } } },
@@ -42,11 +49,20 @@ export async function getAdminDashboard(req: AuthRequest, res: Response) {
       .sort({ createdAt: -1 })
       .limit(10);
 
+    const revenueAgg = revenue[0];
+    const ticketRevenue = revenueAgg?.ticketPrice || 0;
+    const serviceFeeRevenue = revenueAgg?.serviceFee || 0;
+    const processingFees = revenueAgg?.processingFee || 0;
+
     return sendSuccess(res, {
       stats: {
         totalBookings, totalAgencies, totalRoutes, totalUsers,
         pendingBookings, confirmedBookings, todayBookings,
-        totalRevenue: revenue[0]?.total || 0,
+        totalRevenue: ticketRevenue,
+        ticketRevenue,
+        serviceFeeRevenue,
+        processingFees,
+        paidByUsers: Math.round(ticketRevenue + serviceFeeRevenue + processingFees),
       },
       bookingsByAgency,
       recentBookings,

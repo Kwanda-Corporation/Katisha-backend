@@ -2,7 +2,7 @@ import { Response } from 'express';
 import Route from '../models/Route';
 import Agency from '../models/Agency';
 import { sendSuccess, sendError } from '../utils/response';
-import { systemFeeFor } from '../utils/serviceFee';
+import { serviceFeeFor } from '../utils/serviceFee';
 import { AuthRequest } from '../middlewares/auth';
 
 export async function createRoute(req: AuthRequest, res: Response) {
@@ -166,7 +166,7 @@ export async function searchRoutes(req: AuthRequest, res: Response) {
     const result = routes.map(route => ({
       ...route.toObject(),
       effectivePrice: route.price,
-      systemFeePerSeat: systemFeeFor(route.type, route.price, 1),
+      systemFeePerSeat: serviceFeeFor(route.price),
     }));
 
     return sendSuccess(res, { routes: result });

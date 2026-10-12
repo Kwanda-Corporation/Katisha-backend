@@ -13,7 +13,7 @@ import {
   recordFailedPinAttempt,
   verifyPayoutPin,
 } from '../services/PayoutService';
-import { PAYOUT_FEE, DEPOSIT_FEE_RATE } from '../controllers/BookingController';
+import { TICKET_PRICING } from '../utils/serviceFee';
 
 async function getPayoutConfig() {
   const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
@@ -78,8 +78,8 @@ export async function getPayoutSummary(req: AuthRequest, res: Response) {
       pinConfigured: isPayoutConfigured(),
       walletBalance: balance,
       pending,
-      payoutFeePerPayout: PAYOUT_FEE,
-      depositFeeRate: DEPOSIT_FEE_RATE,
+      payoutFeePerPayout: TICKET_PRICING.payoutFixed.MTN,
+      depositFeeRate: TICKET_PRICING.depositRate.MTN,
       feeEconomics: feeEconomics[0] || {
         systemFees: 0,
         depositFees: 0,

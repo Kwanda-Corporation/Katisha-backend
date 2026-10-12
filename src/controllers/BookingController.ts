@@ -13,7 +13,7 @@ import Notification from '../models/Notification';
 import Referral from '../models/Referral';
 import SystemSetting from '../models/SystemSetting';
 import { sendSuccess, sendError } from '../utils/response';
-import { pricingBreakdown, systemFeeFor } from '../utils/serviceFee';
+import { ticketQuote, mnoFromPaymentMethod, serviceFeeFor, TICKET_PRICING } from '../utils/serviceFee';
 import { AuthRequest } from '../middlewares/auth';
 import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
@@ -29,9 +29,6 @@ import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
 import { env } from '../config/env';
 
-export const PAYOUT_FEE = 60;
-export const DEPOSIT_FEE_RATE = 0.01;
-
 async function getPayoutConfig() {
   const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
   return {
@@ -40,21 +37,9 @@ async function getPayoutConfig() {
   };
 }
 
-function computeFees(payAmount: number, systemFee: number, agencyAmount: number) {
-  const depositFee = Math.round(payAmount * DEPOSIT_FEE_RATE);
-  const payoutAmount = agencyAmount;
-  const netSystemFee = systemFee - depositFee;
-  return { depositFee, payoutAmount, netSystemFee };
-}
-
-/**
- * Calculate the transaction fee for online payment.
- * Transaction Fee = (Payout Amount × 1%) + 60 RWF
- * Uses integer math to avoid floating-point rounding errors.
- */
-function calculateTransactionFee(payoutAmount: number): number {
-  const percentageFee = Math.round(payoutAmount * 0.01);
-  return percentageFee + 60;
+/** Round to 2 decimals for stored settlement figures. */
+function round2(value: number): number {
+  return Math.round(value * 100) / 100;
 }
 
 /**
@@ -206,10 +191,18 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const totalAmount = effectivePrice * seats;
     const referenceCode = generateBookingRef();
 
-    const breakdown = pricingBreakdown(effectivePrice, seats);
-    let systemFee = systemFeeFor(journeyType, effectivePrice, seats);
+    // Deterministic quote: service fee = 7% of the ticket value, processing fee
+    // covers BOTH the pawaPay deposit and payout fees, and the settlement check
+    // guarantees the service fee is never eaten by transaction costs.
+    const quote = ticketQuote({
+      ticketPrice: totalAmount,
+      depositMno: mnoFromPaymentMethod(paymentMethod),
+      payoutMno: 'MTN',
+    });
+    let systemFee = quote.service_fee;
     let agencyAmount = totalAmount;
-    let payAmount = totalAmount + systemFee;
+    let payAmount = quote.total_price;
+    let paymentFee = quote.processing_fee;
 
     if (req.body.useFreeTicket && req.user) {
       const user = await User.findById(req.user.userId);
@@ -219,19 +212,14 @@ export async function createBooking(req: AuthRequest, res: Response) {
         systemFee = 0;
         agencyAmount = totalAmount;
         payAmount = 0;
+        paymentFee = 0;
       }
     }
 
-    // Calculate transaction fee for online payment
-    // Transaction Fee = (Payout Amount × 1%) + 60 RWF
-    let paymentFee = 0;
-    if (payAmount > 0) {
-      paymentFee = calculateTransactionFee(totalAmount);
-      payAmount += paymentFee;
-    }
-
     const payoutConfig = await getPayoutConfig();
-    const { depositFee, payoutAmount, netSystemFee } = computeFees(payAmount, systemFee, agencyAmount);
+    const depositFee = payAmount > 0 ? quote.settlement.deposit_fee : 0;
+    const payoutAmount = agencyAmount;
+    const netSystemFee = payAmount > 0 ? round2(quote.settlement.service_fee_kept) : 0;
 
     // Backend validation: customerTotal must cover ticket + Katisha fee + transaction fee
     if (payAmount > 0) {
@@ -256,18 +244,18 @@ export async function createBooking(req: AuthRequest, res: Response) {
       systemFee,
       agencyAmount,
       depositFee,
-      payoutFee: 0,
+      payoutFee: payAmount > 0 ? quote.settlement.payout_fee : 0,
       netSystemFee,
       pricing: {
-        ticketPrice: breakdown.ticketPrice,
-        seats: breakdown.seats,
-        totalTicketValue: breakdown.totalTicketValue,
-        perTicketFee: breakdown.perTicketFee,
-        multiPassengerRate: breakdown.multiPassengerRate,
+        ticketPrice: effectivePrice,
+        seats,
+        totalTicketValue: totalAmount,
+        perTicketFee: serviceFeeFor(effectivePrice),
+        multiPassengerRate: 1,
         bookingFee: systemFee,
-        depositCost: breakdown.depositCost,
-        payoutCost: breakdown.payoutCost,
-        margin: systemFee > 0 ? breakdown.margin : 0,
+        depositCost: depositFee,
+        payoutCost: payAmount > 0 ? quote.settlement.payout_fee : 0,
+        margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
       },
@@ -549,20 +537,20 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const totalAmount = effectivePrice * seats;
     const referenceCode = generateBookingRef();
 
-    const breakdown = pricingBreakdown(effectivePrice, seats);
-    const systemFee = systemFeeFor(journeyType, effectivePrice, seats);
+    const quote = ticketQuote({
+      ticketPrice: totalAmount,
+      depositMno: mnoFromPaymentMethod(paymentMethod),
+      payoutMno: 'MTN',
+    });
+    const systemFee = quote.service_fee;
     const agencyAmount = totalAmount;
-    let payAmount = totalAmount + systemFee;
-
-    // Calculate transaction fee for online payment
-    let paymentFee = 0;
-    if (payAmount > 0) {
-      paymentFee = calculateTransactionFee(totalAmount);
-      payAmount += paymentFee;
-    }
+    const payAmount = quote.total_price;
+    const paymentFee = quote.processing_fee;
 
     const payoutConfig = await getPayoutConfig();
-    const { depositFee, payoutAmount, netSystemFee } = computeFees(payAmount, systemFee, agencyAmount);
+    const depositFee = quote.settlement.deposit_fee;
+    const payoutAmount = agencyAmount;
+    const netSystemFee = round2(quote.settlement.service_fee_kept);
 
     // Backend validation: customerTotal must cover ticket + Katisha fee + transaction fee
     if (payAmount > 0) {
@@ -587,18 +575,18 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       systemFee,
       agencyAmount,
       depositFee,
-      payoutFee: 0,
+      payoutFee: quote.settlement.payout_fee,
       netSystemFee,
       pricing: {
-        ticketPrice: breakdown.ticketPrice,
-        seats: breakdown.seats,
-        totalTicketValue: breakdown.totalTicketValue,
-        perTicketFee: breakdown.perTicketFee,
-        multiPassengerRate: breakdown.multiPassengerRate,
+        ticketPrice: effectivePrice,
+        seats,
+        totalTicketValue: totalAmount,
+        perTicketFee: serviceFeeFor(effectivePrice),
+        multiPassengerRate: 1,
         bookingFee: systemFee,
-        depositCost: breakdown.depositCost,
-        payoutCost: breakdown.payoutCost,
-        margin: breakdown.margin,
+        depositCost: depositFee,
+        payoutCost: quote.settlement.payout_fee,
+        margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
       },
@@ -1738,9 +1726,10 @@ export async function getPaymentConfig(_req: AuthRequest, res: Response) {
       merchantCode: env.momoMerchantCode,
       merchantName: env.momoMerchantName,
       ussdTemplate: env.momoUssdTemplate,
-      pawapayDepositFeeRate: env.pawapayDepositFeeRate,
-      pawapayPayoutFeeRate: env.pawapayPayoutFeeRate,
-      pawapayPayoutFixed: env.pawapayPayoutFixed,
+      serviceFeeRate: TICKET_PRICING.serviceFeeRate,
+      depositRates: TICKET_PRICING.depositRate,
+      payoutRates: TICKET_PRICING.payoutRate,
+      payoutFixed: TICKET_PRICING.payoutFixed,
     });
   } catch (error: any) {
     return sendError(res, error.message, 500);
