@@ -51,6 +51,18 @@ docker_retry docker compose -f "$COMPOSE_FILE" pull || {
 # Ensure durable Mongo data dir exists on the host (bind-mounted in compose).
 mkdir -p /opt/katisha/data/mongo
 
+# Merge server-local secrets (e.g. PAYOUT_PIN) that are intentionally NOT in
+# GitHub Actions PROD_ENV. /opt/katisha/.env lives only on the VPS, so the pin
+# is never written to the repo or Actions secrets and survives every redeploy.
+if [ -f /opt/katisha/.env ]; then
+  sed -i '/^PAYOUT_PIN=/d' .env.production 2>/dev/null || true
+  grep -E '^PAYOUT_PIN=' /opt/katisha/.env >> .env.production || true
+  chmod 600 .env.production
+  echo ">>> Merged server-local secrets (/opt/katisha/.env)"
+else
+  echo ">>> WARNING: /opt/katisha/.env not found — PAYOUT_PIN (and $MONGO_ROOT_PASSWORD) must come from PROD_ENV"
+fi
+
 echo ">>> Recreating services (never use 'down -v' — that deletes DB data)"
 # Only recreate api (and seed deps); keep mongodb volume/bind mount intact.
 docker compose -f "$COMPOSE_FILE" up -d
