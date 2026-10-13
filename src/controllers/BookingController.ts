@@ -21,7 +21,7 @@ import { paymentService } from '../services/PaymentService';
 import { attributePromoter, reverseCommission } from '../services/CommissionService';
 import { captureCommissionAndSettle } from '../services/PayoutCommissionService';
 
-import { getKigaliTomorrowStr } from '../utils/time';
+import { getKigaliDateStr, getKigaliTimeMinutes } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
@@ -107,6 +107,28 @@ function getEffectiveTicketPrice(route: any, _destination: string): number {
   return Number(route.price);
 }
 
+/**
+ * Same-day bookings are allowed, but only while a departure still remains.
+ * Past dates are refused outright, and for today the chosen departure must not
+ * already have left (Kigali wall-clock). Returns an error message or null.
+ */
+function validateBookableDateTime(travelDate: string, travelTime: string): string | null {
+  const dateStr = String(travelDate).slice(0, 10);
+  const todayStr = getKigaliDateStr();
+  if (dateStr < todayStr) {
+    return 'Travel date must be today or later. Please choose a valid date.';
+  }
+  if (dateStr === todayStr) {
+    const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(String(travelTime));
+    if (!match) return 'Invalid departure time.';
+    const departureMinutes = Number(match[1]) * 60 + Number(match[2]);
+    if (departureMinutes <= getKigaliTimeMinutes()) {
+      return 'That departure has already left. Please choose a later time today or another date.';
+    }
+  }
+  return null;
+}
+
 export async function createBooking(req: AuthRequest, res: Response) {
   try {
     const {
@@ -178,10 +200,10 @@ export async function createBooking(req: AuthRequest, res: Response) {
       return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
     }
 
-    // East African routes require booking from tomorrow onwards
-    const tomorrowStr = getKigaliTomorrowStr();
-    if (String(travelDate) < tomorrowStr) {
-      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    // Same-day travel is allowed while a departure remains; past dates aren't.
+    const dateTimeError = validateBookableDateTime(travelDate, travelTime);
+    if (dateTimeError) {
+      return sendError(res, dateTimeError, 400);
     }
 
     const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
@@ -495,10 +517,10 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       return sendError(res, 'Bookings for this departure have been closed. Please choose another available departure time.', 400);
     }
 
-    // East African routes require booking from tomorrow onwards
-    const tomorrowStr = getKigaliTomorrowStr();
-    if (String(travelDate) < tomorrowStr) {
-      return sendError(res, 'Travel date must be tomorrow or later. Please choose a valid date.', 400);
+    // Same-day travel is allowed while a departure remains; past dates aren't.
+    const dateTimeError = validateBookableDateTime(travelDate, travelTime);
+    if (dateTimeError) {
+      return sendError(res, dateTimeError, 400);
     }
 
     const normalizedPhone = phone.replace(/\D/g, '');
