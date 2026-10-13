@@ -2,6 +2,7 @@ import { Response } from 'express';
 import mongoose from 'mongoose';
 import Booking from '../models/Booking';
 import PayoutBatch from '../models/PayoutBatch';
+import AuditLog from '../models/AuditLog';
 import SystemSetting from '../models/SystemSetting';
 import { AuthRequest } from '../middlewares/auth';
 import { sendSuccess, sendError } from '../utils/response';
@@ -11,9 +12,13 @@ import {
   isPayoutConfigured,
   listPayableBookings,
   recordFailedPinAttempt,
+  savePayoutPin,
   verifyPayoutPin,
 } from '../services/PayoutService';
 import { TICKET_PRICING } from '../utils/serviceFee';
+
+/** The payout PIN is exactly this many digits; the UI collects the same. */
+const PAYOUT_PIN_LENGTH = 8;
 
 async function getPayoutConfig() {
   const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
@@ -133,6 +138,43 @@ export async function updatePayoutPhone(req: AuthRequest, res: Response) {
     );
 
     return sendSuccess(res, { phone: clean, method: 'mom' }, 'Default payout phone updated');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Set (or replace) the payout PIN. The value is encrypted before it ever
+ * touches the database and never echoed back in the response.
+ */
+export async function setPayoutPin(req: AuthRequest, res: Response) {
+  try {
+    if (!req.user) {
+      return sendError(res, 'Authentication required', 401);
+    }
+
+    const { pin } = req.body || {};
+    if (typeof pin !== 'string' || !new RegExp(`^\\d{${PAYOUT_PIN_LENGTH}}$`).test(pin)) {
+      return sendError(res, `PIN must be exactly ${PAYOUT_PIN_LENGTH} digits`);
+    }
+
+    const actor = new mongoose.Types.ObjectId(req.user.userId);
+    await savePayoutPin({
+      pin,
+      setBy: actor,
+      setByLabel: req.user.email || req.user.phone,
+    });
+
+    await AuditLog.create({
+      action: 'payout.pin_set',
+      entityType: 'PayoutPin',
+      actor,
+      subject: req.user.email || req.user.phone,
+      ip: req.ip,
+      userAgent: req.get('user-agent') || undefined,
+    });
+
+    return sendSuccess(res, { pinConfigured: true }, 'Payout PIN set successfully', 201);
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }

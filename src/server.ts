@@ -11,7 +11,7 @@ import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
-import { startPayoutReconciler, stopPayoutReconciler } from './services/PayoutService';
+import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
 import { startPromoterPayoutScheduler, stopPromoterPayoutScheduler } from './services/PayoutCommissionService';
 import pawaPayRoutes from './routes/pawapay.routes';
@@ -83,6 +83,9 @@ app.get('/health', (_req, res) => {
 
 async function start() {
   await connectDatabase();
+
+  // Hydrate the encrypted payout PIN so verification is ready before traffic.
+  await loadPayoutPin();
 
   initCloudinary();
   initSocket(httpServer);

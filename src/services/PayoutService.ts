@@ -3,8 +3,10 @@ import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import Booking from '../models/Booking';
 import PayoutBatch from '../models/PayoutBatch';
+import PayoutPin, { PAYOUT_PIN_KEY } from '../models/PayoutPin';
 import AuditLog from '../models/AuditLog';
 import { env } from '../config/env';
+import { decryptSecret, encryptSecret } from '../utils/secretCrypto';
 import { paymentService } from './PaymentService';
 
 export interface PayoutRunResult {
@@ -38,6 +40,61 @@ export function normalizePayoutPhone(input: unknown): string | null {
 }
 
 /**
+ * Decrypted PIN held in memory. The PIN lives encrypted in the database; this
+ * cache lets verification stay synchronous and constant-time. It is hydrated at
+ * boot and refreshed whenever the PIN is set. When no DB PIN exists we fall back
+ * to the `PAYOUT_PIN` environment variable so older deployments keep working.
+ */
+let cachedPayoutPin: string | null = null;
+
+function currentPayoutPin(): string {
+  return cachedPayoutPin || env.payoutPin;
+}
+
+/** Load the encrypted payout PIN from the database into memory (called at boot). */
+export async function loadPayoutPin(): Promise<void> {
+  try {
+    const record = await PayoutPin.findOne({ key: PAYOUT_PIN_KEY }).lean();
+    if (record?.encryptedPin) {
+      const decrypted = decryptSecret(record.encryptedPin);
+      if (decrypted) {
+        cachedPayoutPin = decrypted;
+        return;
+      }
+      console.error('[Payout] Stored payout PIN could not be decrypted; falling back to PAYOUT_PIN env.');
+    }
+  } catch (error: any) {
+    console.error('[Payout] Failed to load payout PIN from database:', error?.message || error);
+  }
+}
+
+/**
+ * Encrypt and persist a new payout PIN, then refresh the in-memory copy so the
+ * change takes effect immediately without a restart.
+ */
+export async function savePayoutPin(params: {
+  pin: string;
+  setBy?: mongoose.Types.ObjectId;
+  setByLabel?: string;
+}): Promise<void> {
+  const encryptedPin = encryptSecret(params.pin);
+  await PayoutPin.findOneAndUpdate(
+    { key: PAYOUT_PIN_KEY },
+    {
+      $set: {
+        encryptedPin,
+        setBy: params.setBy,
+        setByLabel: params.setByLabel,
+        lastSetAt: new Date(),
+      },
+      $setOnInsert: { key: PAYOUT_PIN_KEY },
+    },
+    { upsert: true, new: true }
+  );
+  cachedPayoutPin = params.pin;
+}
+
+/**
  * Constant-time comparison against the configured payout PIN.
  *
  * This is the only thing standing between a hijacked admin session and a real
@@ -46,14 +103,14 @@ export function normalizePayoutPhone(input: unknown): string | null {
  * an unconfigured deployment fail closed rather than pay out.
  */
 export function verifyPayoutPin(pin: unknown): boolean {
-  const expected = env.payoutPin;
+  const expected = currentPayoutPin();
   if (!expected) return false;
   if (typeof pin !== 'string' || pin.length !== expected.length) return false;
   return crypto.timingSafeEqual(Buffer.from(pin, 'utf8'), Buffer.from(expected, 'utf8'));
 }
 
 export function isPayoutConfigured(): boolean {
-  return Boolean(env.payoutPin);
+  return Boolean(currentPayoutPin());
 }
 
 /** Pending disbursements an admin can tick, newest first. */

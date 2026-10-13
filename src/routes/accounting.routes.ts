@@ -6,6 +6,7 @@ import {
   updatePayoutPhone,
   getPayableBookings,
   executeManualPayout,
+  setPayoutPin,
 } from '../controllers/AccountingController';
 
 const router = Router();
@@ -13,6 +14,7 @@ const router = Router();
 router.get('/payouts/summary', authenticate, authorize('system_admin'), getPayoutSummary);
 router.get('/payouts/payable', authenticate, authorize('system_admin'), getPayableBookings);
 router.put('/payouts/phone', authenticate, authorize('system_admin'), updatePayoutPhone);
+router.post('/payouts/pin', authenticate, authorize('system_admin'), setPayoutPin);
 // Payouts are manual and PIN-gated. payoutLimiter keeps the PIN unguessable.
 router.post(
   '/payouts/execute',

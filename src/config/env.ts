@@ -97,15 +97,19 @@ export const env = {
    * closed) rather than falling back to a guessable default.
    */
   payoutPin: process.env.PAYOUT_PIN || '',
+  // Key used to encrypt the DB-stored payout PIN. Optional: when unset the PIN
+  // is encrypted with the JWT secret so existing deployments need no new config.
+  payoutPinEncKey: process.env.PAYOUT_PIN_ENC_KEY || '',
   pawapayDepositFeeRate: parseFloat(process.env.PAWAPAY_DEPOSIT_FEE_RATE || '0.018791'),
   pawapayPayoutFeeRate: parseFloat(process.env.PAWAPAY_PAYOUT_FEE_RATE || '0.01'),
   pawapayPayoutFixed: parseFloat(process.env.PAWAPAY_PAYOUT_FIXED || '60'),
 };
 
 if (!env.payoutPin) {
-  // Not fatal — the API still serves everything else — but payouts cannot run
-  // until the PIN is set, so make that impossible to miss.
+  // Not fatal — the API still serves everything else. A PIN set from the admin
+  // dashboard (stored encrypted) takes over at boot; otherwise the env value is
+  // the fallback and payouts stay disabled until one of the two is present.
   console.warn(
-    '[env] PAYOUT_PIN is not set. Manual payouts are DISABLED and /accounting/payouts/execute will return 503.',
+    '[env] PAYOUT_PIN is not set. Payouts use a PIN set from the admin dashboard, or stay DISABLED if none was set.',
   );
 }
