@@ -12,11 +12,13 @@ export interface AuthRequest extends Request {
     email?: string;
     phone?: string;
     agency?: string;
+    /** Preferred UI language; used to resolve localized content (e.g. announcements). */
+    language?: string;
   };
 }
 
 /** Fields the auth middleware needs on every request. */
-const AUTH_SELECT = '_id email phone role roles isActive agency passwordChangedAt';
+const AUTH_SELECT = '_id email phone role roles isActive agency language passwordChangedAt';
 
 /**
  * True when the token was minted before the account's last password change, so
@@ -53,6 +55,7 @@ function toReqUser(user: any, decoded: any): NonNullable<AuthRequest['user']> {
     email: user.email || decoded.email,
     phone: user.phone,
     agency: user.agency?.toString(),
+    language: user.language || 'en',
   };
 }
 

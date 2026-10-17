@@ -1,8 +1,23 @@
 import { Response } from 'express';
 import Notification from '../models/Notification';
 import User from '../models/User';
+import { ANNOUNCEMENT_LANGUAGES, LocalizedText, missingLanguages, toLocalizedText } from '../models/Announcement';
 import { sendSuccess, sendError } from '../utils/response';
 import { AuthRequest } from '../middlewares/auth';
+
+const LANG_LIST = ANNOUNCEMENT_LANGUAGES.join(', ');
+
+/** Rewrites an announcement notification's title/message into the reader's language. */
+function localizeNotification(notification: any, lang: string) {
+  const doc = typeof notification.toObject === 'function' ? notification.toObject() : notification;
+  if (doc.type === 'announcement' && doc.titles) {
+    const titles = doc.titles as Partial<LocalizedText>;
+    const messages = doc.messages as Partial<LocalizedText> | undefined;
+    doc.title = titles[lang as keyof LocalizedText]?.trim() || titles.en || doc.title;
+    doc.message = messages?.[lang as keyof LocalizedText]?.trim() || messages?.en || doc.message;
+  }
+  return doc;
+}
 
 export async function getNotifications(req: AuthRequest, res: Response) {
   try {
@@ -39,7 +54,10 @@ export async function getNotifications(req: AuthRequest, res: Response) {
 
     const unreadCount = await Notification.countDocuments({ ...filter, isRead: false });
 
-    return sendSuccess(res, { notifications, unreadCount, total, page, limit, pages: Math.ceil(total / limit) });
+    const lang = req.user?.language || 'en';
+    const localized = notifications.map((n) => localizeNotification(n, lang));
+
+    return sendSuccess(res, { notifications: localized, unreadCount, total, page, limit, pages: Math.ceil(total / limit) });
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
@@ -88,14 +106,39 @@ export async function deleteNotification(req: AuthRequest, res: Response) {
 export async function createAnnouncement(req: AuthRequest, res: Response) {
   try {
     const { title, message, targetRole } = req.body;
-    if (!title || !message) return sendError(res, 'Title and message are required');
+
+    // Localized announcements must carry all 4 languages; the legacy single-copy
+    // payload is still accepted for non-announcement notifications.
+    const hasLocalized = req.body.titles !== undefined || req.body.messages !== undefined;
+    let titles: LocalizedText | null = null;
+    let messages: LocalizedText | null = null;
+    if (hasLocalized) {
+      titles = toLocalizedText(req.body.titles);
+      messages = toLocalizedText(req.body.messages);
+      if (!titles || !messages) {
+        const missing = [
+          ...missingLanguages(req.body.titles).map((l) => `title[${l}]`),
+          ...missingLanguages(req.body.messages).map((l) => `message[${l}]`),
+        ];
+        return sendError(
+          res,
+          `Announcement text is required in all 4 languages (${LANG_LIST}). Missing: ${missing.join(', ')}`,
+          400
+        );
+      }
+    }
+
+    const resolvedTitle = titles?.en || title;
+    const resolvedMessage = messages?.en || message;
+    if (!resolvedTitle || !resolvedMessage) return sendError(res, 'Title and message are required');
 
     const users = await User.find({ role: targetRole || { $in: ['agency_admin', 'agent'] } });
     const notifications = users.map(u => ({
       user: u._id,
       type: 'announcement' as const,
-      title,
-      message,
+      title: resolvedTitle,
+      message: resolvedMessage,
+      ...(titles && messages ? { titles, messages } : {}),
       targetRole: targetRole || 'all',
     }));
 

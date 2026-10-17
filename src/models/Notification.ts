@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document } from 'mongoose';
+import type { LocalizedText } from './Announcement';
 
 export interface INotification extends Document {
   user: mongoose.Types.ObjectId;
@@ -6,6 +7,9 @@ export interface INotification extends Document {
   type: 'booking_created' | 'booking_confirmed' | 'booking_rejected' | 'payment_received' | 'ticket_uploaded' | 'announcement';
   title: string;
   message: string;
+  /** Announcement text in every supported language; the API resolves the copy for the reader. */
+  titles?: LocalizedText;
+  messages?: LocalizedText;
   isRead: boolean;
   targetRole?: string;
   metadata?: Record<string, any>;
@@ -19,6 +23,8 @@ const notificationSchema = new Schema<INotification>(
     type: { type: String, required: true },
     title: { type: String, required: true },
     message: { type: String, required: true },
+    titles: { en: String, kin: String, sw: String, fr: String },
+    messages: { en: String, kin: String, sw: String, fr: String },
     isRead: { type: Boolean, default: false },
     targetRole: { type: String },
     metadata: { type: Schema.Types.Mixed },

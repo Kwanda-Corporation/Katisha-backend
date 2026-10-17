@@ -95,10 +95,28 @@ export const SEED_SETTINGS: SeedSetting[] = [
 ];
 
 /** Announcements shown in the website top banner; the latest active one wins. */
-export const SEED_ANNOUNCEMENTS: { title: string; message: string; active: boolean }[] = [
+export const SEED_ANNOUNCEMENTS: {
+  title: string;
+  message: string;
+  titles: Record<'en' | 'kin' | 'sw' | 'fr', string>;
+  messages: Record<'en' | 'kin' | 'sw' | 'fr', string>;
+  active: boolean;
+}[] = [
   {
     title: 'Welcome to Katisha',
     message: 'Book your bus tickets online in seconds — now with mobile money payments.',
+    titles: {
+      en: 'Welcome to Katisha',
+      kin: 'Murakaza neza ku Katisha',
+      sw: 'Karibu Katisha',
+      fr: 'Bienvenue sur Katisha',
+    },
+    messages: {
+      en: 'Book your bus tickets online in seconds — now with mobile money payments.',
+      kin: 'Tumiza iburuza ryawe kuri interineti mu gihe gito — ubu duheweje amafaranga kuri selulaire.',
+      sw: 'Weka tiketi za basi mtandaoni kwa sekunde chache — sasa kwa malipo ya simu.',
+      fr: 'Réservez vos billets de bus en ligne en quelques secondes — désormais avec les paiements mobiles.',
+    },
     active: true,
   },
 ];
