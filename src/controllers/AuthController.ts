@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import crypto from 'crypto';
 import { OAuth2Client } from 'google-auth-library';
+import axios from 'axios';
 import User from '../models/User';
 import Agency from '../models/Agency';
 import AuditLog from '../models/AuditLog';
@@ -67,45 +68,69 @@ export async function register(req: Request, res: Response) {
 
 export async function googleAuth(req: Request, res: Response) {
   try {
-    let { credential } = req.body;
-    if (!credential) return sendError(res, 'Google credential is required');
+    const credential = req.body?.credential;
+    const googleAccessToken = req.body?.accessToken ? String(req.body.accessToken).trim() : '';
+
+    if (!credential && !googleAccessToken) return sendError(res, 'Google credential is required');
 
     if (!env.googleClientId) return sendError(res, 'Google Sign-In is not configured on the server', 500);
 
-    // Clean the token - remove any whitespace, newlines, or special characters
-    credential = credential.toString().replace(/\s+/g, '').trim();
+    let email = '';
+    let name: string | undefined;
 
-    // Validate token format before verification
-    const parts = credential.split('.');
-    if (parts.length !== 3) {
-      console.error(`[GoogleAuth] Invalid token format: ${parts.length} segments, token length: ${credential.length}`);
-      console.error(`[GoogleAuth] Token preview: ${credential.substring(0, 100)}...`);
-      return sendError(res, 'Invalid Google token format', 400);
+    if (googleAccessToken) {
+      // Popup OAuth flow: the client hands us a Google access token. Resolve the
+      // identity via the userinfo endpoint. The token is opaque, short-lived and
+      // issued only to the signed-in Google account, so it can't be forged.
+      try {
+        const { data: info } = await axios.get('https://www.googleapis.com/oauth2/v3/userinfo', {
+          headers: { Authorization: `Bearer ${googleAccessToken}` },
+        });
+        if (!info?.email) return sendError(res, 'Invalid Google token');
+        email = info.email;
+        name = info.name;
+      } catch (verifyError: any) {
+        console.error('[GoogleAuth] Access token verification failed:', verifyError?.message);
+        return sendError(res, 'Google token verification failed. Please try again.', 400);
+      }
+    } else {
+      // Legacy id_token (credential) path — kept for the mobile app and any
+      // existing clients still posting a JWT credential.
+      const token = credential.toString().replace(/\s+/g, '').trim();
+
+      // Validate token format before verification
+      const parts = token.split('.');
+      if (parts.length !== 3) {
+        console.error(`[GoogleAuth] Invalid token format: ${parts.length} segments, token length: ${token.length}`);
+        console.error(`[GoogleAuth] Token preview: ${token.substring(0, 100)}...`);
+        return sendError(res, 'Invalid Google token format', 400);
+      }
+
+      // Check if token appears truncated (signature segment should be present)
+      if (parts[2].length < 10) {
+        console.error(`[GoogleAuth] Token signature segment too short: ${parts[2].length} chars`);
+        return sendError(res, 'Invalid Google token - appears truncated', 400);
+      }
+
+      const client = new OAuth2Client(env.googleClientId);
+      let ticket;
+      try {
+        ticket = await client.verifyIdToken({
+          idToken: token,
+          audience: env.googleClientId,
+        });
+      } catch (verifyError: any) {
+        console.error('[GoogleAuth] Token verification failed:', verifyError.message);
+        console.error('[GoogleAuth] Token length:', token.length);
+        return sendError(res, 'Google token verification failed. Please try again.', 400);
+      }
+
+      const payload = ticket.getPayload();
+      if (!payload || !payload.email) return sendError(res, 'Invalid Google token');
+
+      email = payload.email;
+      name = payload.name;
     }
-
-    // Check if token appears truncated (signature segment should be present)
-    if (parts[2].length < 10) {
-      console.error(`[GoogleAuth] Token signature segment too short: ${parts[2].length} chars`);
-      return sendError(res, 'Invalid Google token - appears truncated', 400);
-    }
-
-    const client = new OAuth2Client(env.googleClientId);
-    let ticket;
-    try {
-      ticket = await client.verifyIdToken({
-        idToken: credential,
-        audience: env.googleClientId,
-      });
-    } catch (verifyError: any) {
-      console.error('[GoogleAuth] Token verification failed:', verifyError.message);
-      console.error('[GoogleAuth] Token length:', credential.length);
-      return sendError(res, 'Google token verification failed. Please try again.', 400);
-    }
-
-    const payload = ticket.getPayload();
-    if (!payload || !payload.email) return sendError(res, 'Invalid Google token');
-
-    const { email, name, picture, sub: googleId } = payload;
 
     let user = await User.findOne({ email: email.toLowerCase() });
 
