@@ -13,3 +13,6 @@ export { default as PromoterCommission } from './PromoterCommission';
 export { default as AuditLog } from './AuditLog';
 export { default as PromoterPayout } from './PromoterPayout';
 export { default as PayoutPin } from './PayoutPin';
+export { default as BusLayout } from './BusLayout';
+export { default as Trip } from './Trip';
+export { default as SeatAllocation } from './SeatAllocation';

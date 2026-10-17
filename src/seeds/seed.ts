@@ -5,7 +5,12 @@ import { User } from '../models';
 import { Agency } from '../models';
 import { Route } from '../models';
 import { SystemSetting } from '../models';
+import { BusLayout } from '../models';
+import { Trip } from '../models';
+import { SeatAllocation } from '../models';
 import { SEED_SETTINGS, SEED_AGENCIES, SEED_ROUTES } from './seed-data';
+import { ensureSystemLayouts } from '../services/SeatService';
+import { buildSeatLayout, seatLabelsOf } from '../utils/seatLayout';
 
 async function seed() {
   console.log('[Seed] Connecting to MongoDB...');
@@ -19,6 +24,9 @@ async function seed() {
     Agency.deleteMany({}),
     Route.deleteMany({}),
     SystemSetting.deleteMany({}),
+    BusLayout.deleteMany({}),
+    Trip.deleteMany({}),
+    SeatAllocation.deleteMany({}),
   ]);
 
   // ── Users ──
@@ -152,6 +160,83 @@ async function seed() {
   const routes = await Route.insertMany(routeDocs);
 
   console.log(`[Seed] Routes created: ${routes.length}`);
+
+  // ── Bus layouts + seat inventory ──
+  console.log('[Seed] Creating bus layouts and seat inventory...');
+  await ensureSystemLayouts();
+
+  // A Trinity Express 45-seater (2x2 + 5-seat back row), owned by the agency.
+  const trinity = await Agency.findOne({ name: 'Trinity Express' });
+  const trinityRoute = await Route.findOne({
+    agency: trinity?._id,
+    origin: 'Kigali',
+    destination: 'Nairobi',
+  });
+
+  let seededTrip = null;
+  if (trinity && trinityRoute) {
+    const rows = buildSeatLayout({ leftSeats: 2, rightSeats: 2, rows: 10, backRow: 5 });
+    const totalSeats = seatLabelsOf(rows).length;
+    const layoutDoc = await BusLayout.create({
+      name: 'Trinity 45-seater 2x2',
+      agency: trinity._id,
+      description: '45 seats: 10 rows of 2x2 plus a 5-seat back row.',
+      totalSeats,
+      rows: rows.rows,
+      config: { leftSeats: 2, rightSeats: 2, rowCount: 10, backRow: 5, labelPrefix: '', doorAfterRow: 0 },
+      isActive: true,
+      isSystem: false,
+      createdBy: admin._id,
+    });
+
+    // Today at 14:00, Kigali → Nairobi, Trinity Agency.
+    const today = new Date();
+    const travelDate = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate()));
+    seededTrip = await Trip.create({
+      agency: trinity._id,
+      route: trinityRoute._id,
+      travelDate,
+      travelTime: '14:00',
+      price: trinityRoute.price,
+      busLayout: layoutDoc._id,
+      totalSeats: layoutDoc.totalSeats,
+      createdBy: agencyAdmin._id,
+    });
+
+    // A couple of manually taken seats (booked at the station), one blocked.
+    await SeatAllocation.insertMany([
+      {
+        trip: seededTrip._id,
+        seatNumber: '5',
+        status: 'booked_manual',
+        passengerName: 'Jean Paul Nkurunziza',
+        passengerPhone: '+250788123001',
+        paymentMethod: 'cash',
+        createdBy: agencyAdmin._id,
+      },
+      {
+        trip: seededTrip._id,
+        seatNumber: '6',
+        status: 'booked_manual',
+        passengerName: 'Aline Uwase',
+        passengerPhone: '+250788123002',
+        paymentMethod: 'mom',
+        note: 'Paid at Nyabugogo counter',
+        createdBy: agencyAdmin._id,
+      },
+      {
+        trip: seededTrip._id,
+        seatNumber: '45',
+        status: 'blocked',
+        note: 'Broken seat',
+        createdBy: agencyAdmin._id,
+      },
+    ]);
+    console.log(`  + Trinity 45-seater trip ${seededTrip._id} (Kigali → Nairobi, 14:00)`);
+    console.log('  + 2 manual seats taken (5, 6), 1 blocked (45)');
+  } else {
+    console.warn('  ! Trinity Express Kigali → Nairobi route not found — skipping trip seed');
+  }
 
   // Summary
   const eaCount = SEED_ROUTES.filter(r => r.type === 'east_africa').length;

@@ -43,6 +43,11 @@ export const SEED_SETTINGS: SeedSetting[] = [
     description: 'Percentage of the ticket price charged as system service fee, capped (East Africa 500-1,500 RWF per seat)',
   },
   {
+    key: 'max_seats_per_booking',
+    value: 5,
+    description: 'Maximum number of seats a single passenger may select in one booking',
+  },
+  {
     key: 'free_ticket_enabled',
     value: true,
     description: 'Enable automatic free ticket rewards for frequent travelers',

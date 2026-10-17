@@ -20,6 +20,15 @@ import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
 import { paymentService } from '../services/PaymentService';
 import { attributePromoter, reverseCommission } from '../services/CommissionService';
 import { captureCommissionAndSettle } from '../services/PayoutCommissionService';
+import {
+  resolveTrip,
+  reserveSeats,
+  releaseSeats,
+  linkSeatsToBooking,
+  getMaxSeatsPerBooking,
+  SeatError,
+} from '../services/SeatService';
+import { handleSeatError } from './seatResponse';
 
 import { getKigaliDateStr, getKigaliTimeMinutes } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
@@ -129,6 +138,47 @@ function validateBookableDateTime(travelDate: string, travelTime: string): strin
   return null;
 }
 
+interface SeatReservation {
+  tripId: string;
+  seats: string[];
+}
+
+/**
+ * Reserve the passenger's picked seats as `booked_online` before the booking is
+ * written, so a lost race fails cleanly with a 409 and nothing is persisted.
+ * The returned trip id is used to link the seats to the booking afterwards.
+ */
+async function reserveCheckoutSeats(params: {
+  agencyId: string;
+  routeId: string;
+  travelDate: string;
+  travelTime: string;
+  price?: number;
+  seatNumbers: string[];
+  heldBy?: string;
+  actor?: string;
+}): Promise<SeatReservation> {
+  const { trip } = await resolveTrip({
+    agencyId: params.agencyId,
+    routeId: params.routeId,
+    travelDate: params.travelDate,
+    travelTime: params.travelTime,
+    price: params.price,
+  });
+  const max = await getMaxSeatsPerBooking();
+  if (params.seatNumbers.length > max) {
+    throw new SeatError(`You can select up to ${max} seats per booking`);
+  }
+  await reserveSeats({
+    tripId: String(trip._id),
+    seatNumbers: params.seatNumbers,
+    status: 'booked_online',
+    heldBy: params.heldBy,
+    actor: params.actor,
+  });
+  return { tripId: String(trip._id), seats: params.seatNumbers };
+}
+
 export async function createBooking(req: AuthRequest, res: Response) {
   try {
     const {
@@ -206,11 +256,17 @@ export async function createBooking(req: AuthRequest, res: Response) {
       return sendError(res, dateTimeError, 400);
     }
 
-    const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+    const pickedSeats: string[] = Array.isArray(req.body.seatNumbers)
+      ? req.body.seatNumbers.map((s: any) => String(s).trim()).filter(Boolean)
+      : [];
+    const seatNumbers = pickedSeats.length
+      ? pickedSeats
+      : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+    const seatCount = pickedSeats.length || seats;
 
     // Backend determines the ticket price — never trust the frontend
     const effectivePrice = getEffectiveTicketPrice(route, destination);
-    const totalAmount = effectivePrice * seats;
+    const totalAmount = effectivePrice * seatCount;
     const referenceCode = generateBookingRef();
 
     // Deterministic quote: service fee = 7% of the ticket value, processing fee
@@ -259,7 +315,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
       destination,
       travelDate: new Date(travelDate),
       travelTime,
-      seats,
+      seats: seatCount,
       seatNumbers,
       passengerDetails: passengerDetails?.length ? passengerDetails : [{ name: passengerName, phone: passengerPhone }],
       totalAmount,
@@ -270,7 +326,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
       netSystemFee,
       pricing: {
         ticketPrice: effectivePrice,
-        seats,
+        seats: seatCount,
         totalTicketValue: totalAmount,
         perTicketFee: serviceFeeFor(effectivePrice),
         multiPassengerRate: 1,
@@ -316,7 +372,35 @@ export async function createBooking(req: AuthRequest, res: Response) {
       bookingData.referralCode = attribution.code;
     }
 
-    const booking = await Booking.create(bookingData);
+    // Reserve the passenger's picked seats first: a lost race returns 409 and
+    // nothing is persisted. Legacy bookings without explicit seats are untouched.
+    let seatReservation: SeatReservation | null = null;
+    if (pickedSeats.length) {
+      try {
+        seatReservation = await reserveCheckoutSeats({
+          agencyId,
+          routeId,
+          travelDate,
+          travelTime,
+          price: effectivePrice,
+          seatNumbers: pickedSeats,
+          heldBy: typeof req.body.seatClientId === 'string' ? req.body.seatClientId : undefined,
+          actor: req.user?.userId,
+        });
+      } catch (seatErr: any) {
+        return handleSeatError(res, seatErr);
+      }
+    }
+
+    let booking: any;
+    try {
+      booking = await Booking.create(bookingData);
+    } catch (createErr) {
+      if (seatReservation) {
+        await releaseSeats({ tripId: seatReservation.tripId, seatNumbers: seatReservation.seats }).catch(() => {});
+      }
+      throw createErr;
+    }
     if (attribution?.referral) {
       // `firstBooking` is the referral's converting order, so only stamp it
       // once: a repeat order by the same customer must not overwrite it.
@@ -324,6 +408,15 @@ export async function createBooking(req: AuthRequest, res: Response) {
         { _id: attribution.referral, firstBooking: null },
         { $set: { firstBooking: booking._id } }
       ).catch(() => {});
+    }
+
+    // Attach the booking id to the seats reserved above.
+    if (seatReservation) {
+      await linkSeatsToBooking({
+        tripId: seatReservation.tripId,
+        seatNumbers: seatReservation.seats,
+        bookingId: String(booking._id),
+      }).catch(() => {});
     }
 
     let payment: any = null;
@@ -340,6 +433,9 @@ export async function createBooking(req: AuthRequest, res: Response) {
       } catch (initErr: any) {
         await Payment.deleteMany({ booking: booking._id }).catch(() => {});
         await Booking.findByIdAndDelete(booking._id).catch(() => {});
+        if (seatReservation) {
+          await releaseSeats({ tripId: seatReservation.tripId, seatNumbers: seatReservation.seats }).catch(() => {});
+        }
         throw initErr;
       }
       payment = result.payment;
@@ -552,11 +648,17 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    const seatNumbers = req.body.seatNumbers?.length ? req.body.seatNumbers : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+    const pickedSeats: string[] = Array.isArray(req.body.seatNumbers)
+      ? req.body.seatNumbers.map((s: any) => String(s).trim()).filter(Boolean)
+      : [];
+    const seatNumbers = pickedSeats.length
+      ? pickedSeats
+      : Array.from({ length: seats }, (_, i) => `${String.fromCharCode(65 + Math.floor(i / 4))}${(i % 4) + 1}`);
+    const seatCount = pickedSeats.length || seats;
 
     // Backend determines the ticket price — never trust the frontend
     const effectivePrice = getEffectiveTicketPrice(route, destination);
-    const totalAmount = effectivePrice * seats;
+    const totalAmount = effectivePrice * seatCount;
     const referenceCode = generateBookingRef();
 
     const quote = ticketQuote({
@@ -590,7 +692,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       destination,
       travelDate: new Date(travelDate),
       travelTime,
-      seats,
+      seats: seatCount,
       seatNumbers,
       passengerDetails: passengerDetails?.length ? passengerDetails : [{ name: guestName, phone: cleanPhone }],
       totalAmount,
@@ -601,7 +703,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       netSystemFee,
       pricing: {
         ticketPrice: effectivePrice,
-        seats,
+        seats: seatCount,
         totalTicketValue: totalAmount,
         perTicketFee: serviceFeeFor(effectivePrice),
         multiPassengerRate: 1,
@@ -643,7 +745,35 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       bookingData.referralCode = attribution.code;
     }
 
-    const booking = await Booking.create(bookingData);
+    // Reserve the passenger's picked seats first: a lost race returns 409 and
+    // nothing is persisted. Legacy bookings without explicit seats are untouched.
+    let seatReservation: SeatReservation | null = null;
+    if (pickedSeats.length) {
+      try {
+        seatReservation = await reserveCheckoutSeats({
+          agencyId,
+          routeId,
+          travelDate,
+          travelTime,
+          price: effectivePrice,
+          seatNumbers: pickedSeats,
+          heldBy: typeof req.body.seatClientId === 'string' ? req.body.seatClientId : undefined,
+          actor: req.user?.userId,
+        });
+      } catch (seatErr: any) {
+        return handleSeatError(res, seatErr);
+      }
+    }
+
+    let booking: any;
+    try {
+      booking = await Booking.create(bookingData);
+    } catch (createErr) {
+      if (seatReservation) {
+        await releaseSeats({ tripId: seatReservation.tripId, seatNumbers: seatReservation.seats }).catch(() => {});
+      }
+      throw createErr;
+    }
     if (attribution?.referral) {
       // `firstBooking` is the referral's converting order, so only stamp it
       // once: a repeat order by the same customer must not overwrite it.
@@ -651,6 +781,15 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         { _id: attribution.referral, firstBooking: null },
         { $set: { firstBooking: booking._id } }
       ).catch(() => {});
+    }
+
+    // Attach the booking id to the seats reserved above.
+    if (seatReservation) {
+      await linkSeatsToBooking({
+        tripId: seatReservation.tripId,
+        seatNumbers: seatReservation.seats,
+        bookingId: String(booking._id),
+      }).catch(() => {});
     }
 
     let payment: any = null;
@@ -667,6 +806,9 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       } catch (initErr: any) {
         await Payment.deleteMany({ booking: booking._id }).catch(() => {});
         await Booking.findByIdAndDelete(booking._id).catch(() => {});
+        if (seatReservation) {
+          await releaseSeats({ tripId: seatReservation.tripId, seatNumbers: seatReservation.seats }).catch(() => {});
+        }
         throw initErr;
       }
       payment = result.payment;

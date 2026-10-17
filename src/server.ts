@@ -8,7 +8,10 @@ import mongoose from 'mongoose';
 import { env } from './config/env';
 import { connectDatabase } from './config/database';
 import routes from './routes';
+import v1Routes from './routes/v1';
 import { initSocket, closeSocket } from './services/SocketService';
+import { ensureSystemLayouts } from './services/SeatService';
+import { startSeatHoldCleanup, stopSeatHoldCleanup } from './services/SeatHoldCleanupService';
 import { initCloudinary } from './services/CloudinaryService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
 import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
@@ -75,6 +78,10 @@ app.use(pawaPayRoutes);
 
 app.use('/api/', apiLimiter);
 
+// Versioned API (seat selection + admin seat management). Mounted before the
+// legacy router so `/api/v1/...` never falls through to it.
+app.use('/api/v1', v1Routes);
+
 app.use('/api', routes);
 
 app.get('/health', (_req, res) => {
@@ -89,6 +96,11 @@ async function start() {
 
   initCloudinary();
   initSocket(httpServer);
+
+  // Ensure the global bus-layout presets exist and start releasing expired
+  // checkout holds.
+  await ensureSystemLayouts();
+  startSeatHoldCleanup();
 
   startTicketCleanup();
   startPayoutReconciler();
@@ -110,6 +122,7 @@ async function shutdown(signal: string) {
   console.log(`[Server] Received ${signal}, shutting down gracefully...`);
   try {
     stopTicketCleanup();
+    stopSeatHoldCleanup();
     stopPayoutReconciler();
     stopDepositVerifier();
     stopPromoterPayoutScheduler();

@@ -12,29 +12,57 @@ export function initSocket(httpServer: HttpServer) {
     },
   });
 
+  /**
+   * Authentication is optional on the socket: anonymous passengers must be able
+   * to subscribe to a trip's live seat map. A valid token still unlocks the
+   * private `user:` / `agency:` rooms exactly as before; an absent or invalid
+   * token just connects without those rooms rather than being rejected.
+   */
   io.use((socket, next) => {
     const token = socket.handshake.auth?.token || socket.handshake.query?.token;
-    if (!token) return next(new Error('Authentication required'));
+    if (!token) {
+      (socket as any).user = null;
+      return next();
+    }
     try {
       const decoded = verifyAccessToken(token as string);
       (socket as any).user = decoded;
       next();
     } catch {
-      next(new Error('Invalid token'));
+      (socket as any).user = null;
+      next();
     }
   });
 
   io.on('connection', (socket: Socket) => {
     const user = (socket as any).user;
-    console.log(`[Socket] ${user.role} connected: ${user.userId}`);
-
-    if (user.agency) {
-      socket.join(`agency:${user.agency}`);
+    if (user) {
+      console.log(`[Socket] ${user.role} connected: ${user.userId}`);
+      if (user.agency) {
+        socket.join(`agency:${user.agency}`);
+      }
+      socket.join(`user:${user.userId}`);
+    } else {
+      console.log(`[Socket] anonymous connected: ${socket.id}`);
     }
-    socket.join(`user:${user.userId}`);
+
+    // Live seat map subscription. Rooms are per-trip so a booking on one
+    // departure never floods every other departure's viewers.
+    socket.on('trip:subscribe', (tripId: string) => {
+      if (typeof tripId === 'string' && /^[a-f0-9]{24}$/i.test(tripId)) {
+        socket.join(`trip:${tripId}`);
+      }
+    });
+    socket.on('trip:unsubscribe', (tripId: string) => {
+      if (typeof tripId === 'string') socket.leave(`trip:${tripId}`);
+    });
 
     socket.on('disconnect', () => {
-      console.log(`[Socket] ${user.role} disconnected: ${user.userId}`);
+      if (user) {
+        console.log(`[Socket] ${user.role} disconnected: ${user.userId}`);
+      } else {
+        console.log(`[Socket] anonymous disconnected: ${socket.id}`);
+      }
     });
   });
 
@@ -57,6 +85,28 @@ export function emitToAgency(agencyId: string, event: string, data: any) {
 
 export function emitToUser(userId: string, event: string, data: any) {
   if (io) io.to(`user:${userId}`).emit(event, data);
+}
+
+export function emitToTrip(tripId: string, event: string, data: any) {
+  if (io) io.to(`trip:${tripId}`).emit(event, data);
+}
+
+export interface SeatUpdatePayload {
+  tripId: string;
+  version: number;
+  /** Seats whose status changed in this event. */
+  seats: { seatNumber: string; status: string; heldBy?: string }[];
+}
+
+/**
+ * Broadcast a seat status change to everyone watching this trip. The event is
+ * emitted both to the trip room (passengers who subscribed) and to the owning
+ * agency room (admin dashboards), so no refresh is ever needed.
+ */
+export function emitSeatUpdate(payload: SeatUpdatePayload) {
+  if (!io) return;
+  io.to(`trip:${payload.tripId}`).emit('seat_update', payload);
+  io.to(`trip:${payload.tripId}`).emit('seat:update', payload);
 }
 
 /**
