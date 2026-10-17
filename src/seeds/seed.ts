@@ -5,7 +5,8 @@ import { User } from '../models';
 import { Agency } from '../models';
 import { Route } from '../models';
 import { SystemSetting } from '../models';
-import { SEED_SETTINGS, SEED_AGENCIES, SEED_ROUTES } from './seed-data';
+import { Announcement } from '../models';
+import { SEED_SETTINGS, SEED_AGENCIES, SEED_ROUTES, SEED_ANNOUNCEMENTS } from './seed-data';
 
 async function seed() {
   console.log('[Seed] Connecting to MongoDB...');
@@ -19,6 +20,7 @@ async function seed() {
     Agency.deleteMany({}),
     Route.deleteMany({}),
     SystemSetting.deleteMany({}),
+    Announcement.deleteMany({}),
   ]);
 
   // ── Users ──
@@ -129,6 +131,13 @@ async function seed() {
   }
   const feeSetting = SEED_SETTINGS.find(s => s.key === 'system_fee_percentage');
   console.log(`[Seed] System fee set to ${feeSetting?.value}% of ticket price (capped)`);
+
+  // ── Announcements ──
+  console.log('[Seed] Creating announcements...');
+  for (const a of SEED_ANNOUNCEMENTS) {
+    await Announcement.create({ ...a, createdBy: admin._id });
+  }
+  console.log(`[Seed] Announcements created: ${SEED_ANNOUNCEMENTS.length}`);
 
   // ── Routes ──
   console.log('[Seed] Creating routes...');

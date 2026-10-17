@@ -1,12 +1,49 @@
 import { Router, Response } from 'express';
 import Route from '../models/Route';
 import { sendSuccess, sendError } from '../utils/response';
-import { authenticate, AuthRequest } from '../middlewares/auth';
+import { authenticate, authorize, AuthRequest } from '../middlewares/auth';
+import { revertExpiredPromotions } from '../utils/promotions';
 
 const router = Router();
 
+/** Map a Route document to the shape the admin pricing/promotions UI expects. */
+function toRoutePrice(r: any) {
+  const agency = r.agency as any;
+  return {
+    id: r._id.toString(),
+    corridorKey: `${r.origin.toUpperCase().replace(/\s+/g, '_')}_${r.destination.toUpperCase().replace(/\s+/g, '_')}`,
+    agency: agency ? { id: agency._id?.toString() ?? agency.toString(), name: agency.name } : null,
+    origin: r.origin,
+    destination: r.destination,
+    via: r.via || '',
+    currentPrice: r.price,
+    originalPrice: r.originalPrice ?? null,
+    promotionActive: !!r.promotionActive,
+    promotionEndsAt: r.promotionEndsAt ? new Date(r.promotionEndsAt).toISOString() : null,
+    promotionLabel: r.promotionLabel || '',
+    priceHistory: [],
+    isActive: r.status === 'active',
+    createdAt: r.createdAt.toISOString(),
+    updatedAt: r.updatedAt.toISOString(),
+  };
+}
+
+// ── Active promotions (system admin) ──────────────────────────────────────────
+router.get('/promotions', authenticate, authorize('system_admin'), async (_req: AuthRequest, res: Response) => {
+  try {
+    await revertExpiredPromotions();
+    const routes = await Route.find({ promotionActive: true, status: 'active' })
+      .populate('agency', 'name')
+      .sort({ updatedAt: -1 });
+    return sendSuccess(res, { promotions: routes.map(toRoutePrice) });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+});
+
 router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
   try {
+    await revertExpiredPromotions();
     const page = parseInt(req.query.page as string) || 1;
     const limit = parseInt(req.query.limit as string) || 20;
     const skip = (page - 1) * limit;
@@ -32,22 +69,7 @@ router.get('/', authenticate, async (req: AuthRequest, res: Response) => {
       .skip(skip)
       .limit(limit);
 
-    const mapped = routes.map(r => {
-      const agency = r.agency as any;
-      return {
-        id: r._id.toString(),
-        corridorKey: `${r.origin.toUpperCase().replace(/\s+/g, '_')}_${r.destination.toUpperCase().replace(/\s+/g, '_')}`,
-        agency: agency ? { id: agency._id?.toString(), name: agency.name } : null,
-        origin: r.origin,
-        destination: r.destination,
-        via: r.via || '',
-        currentPrice: r.price,
-        priceHistory: [],
-        isActive: r.status === 'active',
-        createdAt: r.createdAt.toISOString(),
-        updatedAt: r.updatedAt.toISOString(),
-      };
-    });
+    const mapped = routes.map(toRoutePrice);
 
     return res.json({
       ok: true,
@@ -120,6 +142,61 @@ router.patch('/:id/price', authenticate, async (req: AuthRequest, res: Response)
       id: route._id.toString(),
       currentPrice: route.price,
     }, 'Price updated');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+});
+
+// ── Promotions ────────────────────────────────────────────────────────────────
+router.patch('/:id/promotion', authenticate, authorize('system_admin', 'agency_admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const { promotionPrice, promotionEndsAt, promotionLabel } = req.body;
+    const price = Number(promotionPrice);
+    if (!price || price <= 0) return sendError(res, 'A valid promotion price is required');
+
+    const route = await Route.findById(req.params.id);
+    if (!route) return sendError(res, 'Route not found', 404);
+    if (req.user?.role === 'agency_admin' && route.agency?.toString() !== req.user.agency?.toString()) {
+      return sendError(res, 'Cannot modify routes outside your agency', 403);
+    }
+
+    // First promotion: remember the fare we are discounting from.
+    const base = route.promotionActive && typeof route.originalPrice === 'number'
+      ? route.originalPrice
+      : route.price;
+    if (price >= base) {
+      return sendError(res, 'Promotion price must be lower than the current price');
+    }
+
+    route.originalPrice = base;
+    route.price = price;
+    route.promotionActive = true;
+    route.promotionLabel = typeof promotionLabel === 'string' ? promotionLabel.trim() : route.promotionLabel;
+    route.promotionEndsAt = promotionEndsAt ? new Date(promotionEndsAt) : undefined;
+    await route.save();
+
+    return sendSuccess(res, { route: toRoutePrice({ ...route.toObject(), agency: route.agency }) }, 'Promotion activated');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+});
+
+router.delete('/:id/promotion', authenticate, authorize('system_admin', 'agency_admin'), async (req: AuthRequest, res: Response) => {
+  try {
+    const route = await Route.findById(req.params.id);
+    if (!route) return sendError(res, 'Route not found', 404);
+    if (req.user?.role === 'agency_admin' && route.agency?.toString() !== req.user.agency?.toString()) {
+      return sendError(res, 'Cannot modify routes outside your agency', 403);
+    }
+
+    route.price = typeof route.originalPrice === 'number' ? route.originalPrice : route.price;
+    route.promotionActive = false;
+    route.originalPrice = undefined;
+    route.promotionEndsAt = undefined;
+    route.promotionLabel = undefined;
+    await route.save();
+
+    return sendSuccess(res, { id: route._id.toString(), currentPrice: route.price }, 'Promotion ended');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }

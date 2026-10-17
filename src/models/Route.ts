@@ -9,6 +9,11 @@ export interface IRoute extends Document {
   destination: string;
   via?: string;
   price: number;
+  /** Pre-promotion fare. Present only while a promotion is active. */
+  originalPrice?: number;
+  promotionActive: boolean;
+  promotionEndsAt?: Date;
+  promotionLabel?: string;
   provinces: string[];
   countries?: string[];
   status: 'active' | 'inactive';
@@ -26,6 +31,10 @@ const routeSchema = new Schema<IRoute>(
     destination: { type: String, required: true, trim: true },
     via: { type: String, trim: true },
     price: { type: Number, required: true, min: 0 },
+    originalPrice: { type: Number, min: 0 },
+    promotionActive: { type: Boolean, default: false },
+    promotionEndsAt: { type: Date },
+    promotionLabel: { type: String, trim: true },
     provinces: [{ type: String }],
     countries: [{ type: String }],
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },

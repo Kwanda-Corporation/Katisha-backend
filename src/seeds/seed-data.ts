@@ -94,6 +94,15 @@ export const SEED_SETTINGS: SeedSetting[] = [
   },
 ];
 
+/** Announcements shown in the website top banner; the latest active one wins. */
+export const SEED_ANNOUNCEMENTS: { title: string; message: string; active: boolean }[] = [
+  {
+    title: 'Welcome to Katisha',
+    message: 'Book your bus tickets online in seconds — now with mobile money payments.',
+    active: true,
+  },
+];
+
 export const SEED_AGENCIES: SeedAgency[] = [
   {
     name: 'Jaguar Express',
@@ -106,14 +115,14 @@ export const SEED_AGENCIES: SeedAgency[] = [
     accountName: 'Jaguar Express Ltd',
   },
   {
-    name: 'Simba Express',
+    name: 'Simba Coaches',
     email: 'info@simbaexpress.rw',
     phone: '+250788100021',
     address: 'Nyabugogo Bus Terminal, Kigali',
     provinces: ['Kigali'],
     accountNumber: '250788000021',
     accountType: 'mom',
-    accountName: 'Simba Express Ltd',
+    accountName: 'Simba Coaches Ltd',
   },
   {
     name: 'Trinity Express',
@@ -159,10 +168,10 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
   },
 
   // ════════════════════════════════════════════════════════════════
-  // SIMBA EXPRESS
+  // SIMBA COACHES
   // ════════════════════════════════════════════════════════════════
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Nairobi',
@@ -174,7 +183,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Nakuru',
@@ -186,7 +195,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Kisumu',
@@ -198,7 +207,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Busia',
@@ -210,7 +219,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Jinja',
@@ -222,7 +231,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Kampala',
@@ -234,7 +243,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Mbarara',
@@ -246,7 +255,7 @@ const PRODUCTION_ROUTES: SeedRoute[] = [
     departureTimes: ['17:00'],
   },
   {
-    agencyName: 'Simba Express',
+    agencyName: 'Simba Coaches',
     type: 'east_africa',
     origin: 'Kigali',
     destination: 'Ntugamo',

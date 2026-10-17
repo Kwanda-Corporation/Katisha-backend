@@ -3,6 +3,7 @@ import Route from '../models/Route';
 import Agency from '../models/Agency';
 import { sendSuccess, sendError } from '../utils/response';
 import { serviceFeeFor } from '../utils/serviceFee';
+import { revertExpiredPromotions } from '../utils/promotions';
 import { AuthRequest } from '../middlewares/auth';
 
 export async function createRoute(req: AuthRequest, res: Response) {
@@ -143,6 +144,8 @@ export async function searchRoutes(req: AuthRequest, res: Response) {
     if (!origin || !destination) {
       return sendError(res, 'Origin and destination are required');
     }
+
+    await revertExpiredPromotions();
 
     const originRegex = { $regex: (origin as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };
     const destRegex = { $regex: (destination as string).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' };

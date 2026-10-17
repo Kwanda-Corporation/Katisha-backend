@@ -8,6 +8,7 @@
     "start": "node dist/server.js",
     "seed": "ts-node-dev --clear --transpile-only src/seeds/seed.ts",
     "seed:production": "ts-node-dev --clear --transpile-only src/seeds/seed-production.ts",
+    "seed:promotions": "ts-node-dev --clear --transpile-only src/seeds/seed-promotions.ts",
     "test": "jest --forceExit --detectOpenHandles",
     "test:coverage": "jest --forceExit --detectOpenHandles --coverage",
     "lint": "eslint src --ext .ts",

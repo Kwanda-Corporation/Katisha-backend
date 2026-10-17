@@ -13,3 +13,4 @@ export { default as PromoterCommission } from './PromoterCommission';
 export { default as AuditLog } from './AuditLog';
 export { default as PromoterPayout } from './PromoterPayout';
 export { default as PayoutPin } from './PayoutPin';
+export { default as Announcement } from './Announcement';
