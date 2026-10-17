@@ -681,7 +681,7 @@ export async function listPromoterApplications(req: AuthRequest, res: Response) 
       applications: users.map((u: any) => ({
         id: u._id,
         name: u.name,
-        phone: maskPhone(u.phone),
+        phone: u.phone,
         promoterCode: u.promoterCode,
         status: u.promoterStatus,
         termsAcceptedAt: u.promoterTermsAcceptedAt,
