@@ -8,6 +8,7 @@ import {
   getTakenSeats, getBookingsByAgency,
   abandonBooking, getPaymentConfig,
   getPendingMomoPayments, approveMomoPayment, rejectMomoPayment,
+  markFailedPaymentPaid,
 } from '../controllers/BookingController';
 import { authenticate, authorize } from '../middlewares/auth';
 import { sanitizeReferenceCode, sanitizeIdParam } from '../middlewares/validate';
@@ -40,6 +41,8 @@ router.get('/pickup-agent/today', authenticate, authorize('pickup_agent'), getPi
 router.get('/payments/momo/pending', authenticate, authorize('system_admin'), getPendingMomoPayments);
 router.patch('/:id/payment/approve', authenticate, authorize('system_admin'), sanitizeIdParam, approveMomoPayment);
 router.patch('/:id/payment/reject', authenticate, authorize('system_admin'), sanitizeIdParam, rejectMomoPayment);
+// Manual override for failed payments (any channel).
+router.patch('/:id/payment/mark-paid', authenticate, authorize('system_admin'), sanitizeIdParam, markFailedPaymentPaid);
 
 router.post('/:id/cancel', authenticate, sanitizeIdParam, cancelBooking);
 router.post('/:id/abandon', authenticate, sanitizeIdParam, abandonBooking);

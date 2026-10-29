@@ -12,6 +12,7 @@ import DepartureBlock from '../models/DepartureBlock';
 import Notification from '../models/Notification';
 import Referral from '../models/Referral';
 import SystemSetting from '../models/SystemSetting';
+import AuditLog from '../models/AuditLog';
 import { sendSuccess, sendError } from '../utils/response';
 import { ticketQuote, mnoFromPaymentMethod, serviceFeeFor, TICKET_PRICING } from '../utils/serviceFee';
 import { AuthRequest } from '../middlewares/auth';
@@ -1912,6 +1913,143 @@ export async function rejectMomoPayment(req: AuthRequest, res: Response) {
 
     const updated = await Booking.findById(id).populate('agency', 'name');
     return sendSuccess(res, { booking: updated }, 'MoMo payment rejected and booking cancelled');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+// ── Manual "failed payment -> paid" override (system admin) ──────────────────
+// A payment that pawaPay (or the MoMo review flow) marked as failed leaves the
+// booking cancelled. A system admin can confirm that the money was received
+// and mark the payment as paid here. This mirrors a normally-verified payment:
+// the payment + booking are marked paid, the booking is confirmed, promoter
+// commission is credited, and the ticket is generated.
+
+export async function markFailedPaymentPaid(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id).populate('agency', 'name');
+    if (!booking) return sendError(res, 'Booking not found', 404);
+
+    if (booking.paymentStatus !== 'failed') {
+      return sendError(
+        res,
+        `Only failed payments can be confirmed as paid (current status: ${booking.paymentStatus})`,
+        400,
+      );
+    }
+
+    const previousStatus = booking.status;
+    const previousPaymentStatus = booking.paymentStatus;
+
+    booking.paymentStatus = 'paid';
+    // A failed payment cancels the booking; restore it to the state a normal
+    // successful payment leaves behind. Never roll an already-issued ticket
+    // backwards.
+    if (booking.status !== 'issued') booking.status = 'confirmed';
+    booking.confirmedBy = req.user!.userId as any;
+    booking.confirmedAt = new Date();
+    booking.handledBy = req.user!.userId as any;
+    booking.rejectionReason = undefined;
+    booking.rejectedBy = undefined;
+    booking.rejectedAt = undefined;
+    if (Number(booking.payoutAmount) > 0) {
+      booking.payoutStatus = 'pending_disbursement';
+    }
+
+    // Keep the Payment row in sync with the booking. Failed collections still
+    // have a Payment document; if it is missing, create an auditable manual one
+    // so accounting/reporting sees the money.
+    const paymentAmount = Number(booking.pricing?.customerTotal)
+      || Math.round(Number(booking.totalAmount || 0) + Number(booking.systemFee || 0) + Number(booking.paymentFee || 0));
+    let payment = await Payment.findOne({ booking: booking._id });
+    if (payment) {
+      payment.status = 'paid';
+      payment.transactionId = payment.transactionId || `MANUAL-${Date.now()}`;
+      await payment.save();
+    } else {
+      payment = await Payment.create({
+        booking: booking._id,
+        amount: Math.max(paymentAmount, 0),
+        method: booking.paymentMethod || 'mom',
+        phone: booking.contactPhone || booking.guestPhone || booking.passengerDetails?.[0]?.phone || '',
+        status: 'paid',
+        provider: 'manual_admin_confirmation',
+        transactionId: `MANUAL-${Date.now()}`,
+      });
+    }
+    booking.paymentRef = booking.paymentRef || payment._id.toString();
+    await booking.save();
+
+    await AuditLog.create({
+      action: 'booking.payment_manually_confirmed',
+      entityType: 'Booking',
+      entityId: booking._id,
+      actor: req.user!.userId,
+      subject: booking.referenceCode,
+      before: { paymentStatus: previousPaymentStatus, status: previousStatus },
+      after: { paymentStatus: 'paid', status: booking.status, paymentId: payment._id.toString() },
+    }).catch(() => {});
+
+    // Verified money -> credit the referring promoter and pay them out.
+    // Idempotent: a repeat approval cannot double-credit.
+    await captureCommissionAndSettle({
+      bookingId: booking._id,
+      actorId: req.user!.userId,
+      source: 'manual_payment_confirmation',
+    }).catch((err) => {
+      console.error('Promoter commission capture failed:', err?.message || err);
+    });
+
+    // Mint the ticket now that the payment is confirmed.
+    let ticketError: string | null = null;
+    try {
+      const existingTicket = await Ticket.findOne({ booking: booking._id });
+      if (!existingTicket || !existingTicket.imageUrl) {
+        await issueTicketForBooking(booking, payment);
+      }
+    } catch (err: any) {
+      console.error('Ticket generation failed after manual payment confirmation:', err?.message || err);
+      ticketError = 'Payment confirmed but ticket generation failed — it will be retried when the ticket is opened.';
+    }
+
+    const agencyId = (booking.agency as any)?._id?.toString?.() || booking.agency?.toString?.();
+    if (agencyId) {
+      emitToAgency(agencyId, 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: booking.status,
+      });
+    }
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: booking.status,
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'booking_confirmed',
+        title: 'Payment Confirmed',
+        message: `Your payment for booking ${booking.referenceCode} has been confirmed. Your ticket is now ready.`,
+      }).catch((notifErr: any) => console.warn('Payment confirmation notification failed:', notifErr));
+    }
+
+    const [updated, ticket] = await Promise.all([
+      Booking.findById(id).populate('agency', 'name'),
+      Ticket.findOne({ booking: booking._id }),
+    ]);
+
+    return sendSuccess(
+      res,
+      {
+        booking: updated,
+        ticket: ticket ? { imageUrl: ticket.imageUrl, hash: ticket.hash } : null,
+      },
+      ticketError || 'Payment confirmed as paid and ticket issued',
+    );
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
