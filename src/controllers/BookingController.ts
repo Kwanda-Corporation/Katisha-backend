@@ -26,6 +26,7 @@ import { getKigaliDateStr, getKigaliTimeMinutes } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
+import { agencyFilterForAgent, agentsForBooking } from '../utils/agentVisibility';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
@@ -45,23 +46,17 @@ function round2(value: number): number {
 }
 
 /**
- * Sends an in-app notification to every agent assigned to the booking's route,
- * so a new booking is not missed even when the app is closed.
+ * Sends an in-app notification for a new booking to the agents who should see
+ * it: the booking agency's dedicated agent(s) if one exists, otherwise every
+ * independent (agency-less) agent — so a new booking is never missed even when
+ * the app is closed.
  */
-async function notifyRouteAgents(booking: any, message: string) {
+async function notifyAgents(booking: any, message: string) {
   try {
-    const routeId = booking.route?._id || booking.route;
-    if (!routeId) return;
+    const agencyId = booking.agency?._id || booking.agency;
+    if (!agencyId) return;
 
-    // Platform agents are agency-less by design and are assigned routes by a
-    // system admin, so the route is the only reliable link to the booking.
-    // Match both the legacy single role and the multi-role array.
-    const agents = await User.find({
-      $and: [
-        { $or: [{ role: 'agent' }, { roles: 'agent' }] },
-        { assignedRoutes: routeId },
-      ],
-    }).select('_id');
+    const agents = await agentsForBooking(agencyId);
 
     for (const agent of agents) {
       await Notification.create({
@@ -520,9 +515,9 @@ export async function createBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Persist a notification for every agent on this route, so the alert is
-    // still visible after the socket event has been consumed.
-    notifyRouteAgents(
+    // Persist a notification for the agents who should see this booking (the
+    // agency's dedicated agent, or independent agents if none exists).
+    notifyAgents(
       booking,
       `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
     );
@@ -853,9 +848,9 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Persist a notification for every agent on this route, so the alert is
-    // still visible after the socket event has been consumed.
-    notifyRouteAgents(
+    // Persist a notification for the agents who should see this booking (the
+    // agency's dedicated agent, or independent agents if none exists).
+    notifyAgents(
       booking,
       `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
     );
@@ -1790,11 +1785,10 @@ export async function getPickupAgentBookings(req: AuthRequest, res: Response) {
 
 export async function getAgentBookings(req: AuthRequest, res: Response) {
   try {
-    const agent = await User.findById(req.user!.userId).select('assignedRoutes agency');
+    const agent = await User.findById(req.user!.userId).select('agency');
     if (!agent) return sendError(res, 'Agent not found', 404);
 
-    const routeIds = (agent.assignedRoutes || []).filter(Boolean);
-    const filter: any = { route: { $in: routeIds } };
+    const filter: any = await agencyFilterForAgent(agent);
 
     if (req.query.status) filter.status = req.query.status;
 

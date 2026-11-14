@@ -249,8 +249,13 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
 
     let agency: string | undefined;
     if (role === 'agent') {
-      // Platform agents are agency-less; system admin assigns them routes instead.
-      agency = undefined;
+      // Agents may be independent (no agency) or bound to a specific agency.
+      // An agency admin always binds agents to their own agency; a system admin
+      // can pass an `agencyId` to bind, or omit it to create an independent
+      // agent that covers agencies without a dedicated agent.
+      agency = req.user?.role === 'agency_admin'
+        ? req.user.agency
+        : (agencyId || undefined);
     } else if (role === 'agency_admin') {
       agency = agencyId || req.user?.agency;
     } else if (role === 'pickup_agent') {

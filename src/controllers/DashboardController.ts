@@ -4,6 +4,7 @@ import Agency from '../models/Agency';
 import Route from '../models/Route';
 import User from '../models/User';
 import { sendSuccess, sendError } from '../utils/response';
+import { agencyFilterForAgent } from '../utils/agentVisibility';
 import { AuthRequest } from '../middlewares/auth';
 
 export async function getAdminDashboard(req: AuthRequest, res: Response) {
@@ -111,11 +112,10 @@ export async function getAgencyDashboard(req: AuthRequest, res: Response) {
 
 export async function getAgentDashboard(req: AuthRequest, res: Response) {
   try {
-    const agent = await User.findById(req.user!.userId).select('assignedRoutes agency');
+    const agent = await User.findById(req.user!.userId).select('agency');
     if (!agent) return sendError(res, 'Agent not found', 404);
 
-    const routeIds = (agent.assignedRoutes || []).filter(Boolean);
-    const routeFilter: any = { route: { $in: routeIds } };
+    const routeFilter: any = await agencyFilterForAgent(agent);
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);
