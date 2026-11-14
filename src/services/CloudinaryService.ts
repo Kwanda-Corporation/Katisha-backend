@@ -42,6 +42,12 @@ export async function uploadBuffer(buffer: Buffer, filename: string, folder = 'v
       ).end(buffer);
     });
   }
+
+  // Local fallback: actually persist the bytes. Without this the generated
+  // ticket/receipt URL pointed at a file that was never written.
+  const uploadsDir = path.resolve(env.uploadDir, 'tickets');
+  await fs.promises.mkdir(uploadsDir, { recursive: true });
+  await fs.promises.writeFile(path.join(uploadsDir, filename), buffer);
   return `/uploads/tickets/${filename}`;
 }
 

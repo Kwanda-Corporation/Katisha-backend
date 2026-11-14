@@ -4,7 +4,7 @@ import type { LocalizedText } from './Announcement';
 export interface INotification extends Document {
   user: mongoose.Types.ObjectId;
   booking?: mongoose.Types.ObjectId;
-  type: 'booking_created' | 'booking_confirmed' | 'booking_rejected' | 'payment_received' | 'ticket_uploaded' | 'announcement';
+  type: 'booking_created' | 'booking_confirmed' | 'booking_rejected' | 'booking_seen' | 'booking_ready' | 'payment_received' | 'ticket_uploaded' | 'announcement';
   title: string;
   message: string;
   /** Announcement text in every supported language; the API resolves the copy for the reader. */

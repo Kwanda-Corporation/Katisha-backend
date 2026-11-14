@@ -2,7 +2,7 @@ import { Router } from 'express';
 import {
   createBooking, createGuestBooking, getUserBookings, getAgencyBookings, getBooking,
   trackBooking, trackBookingStatus, confirmBooking, rejectBooking, cancelBooking,
-  issueBooking,
+  issueBooking, markBookingSeen, markBookingReady,
   viewTicket, verifyTicket,
   getAgentBookings, getPickupAgentBookings,
   getTakenSeats, getBookingsByAgency,
@@ -12,6 +12,7 @@ import {
 } from '../controllers/BookingController';
 import { authenticate, authorize } from '../middlewares/auth';
 import { sanitizeReferenceCode, sanitizeIdParam } from '../middlewares/validate';
+import { uploadTicketImage } from '../middlewares/upload';
 
 const router = Router();
 
@@ -52,6 +53,9 @@ router.get('/:id/ticket', authenticate, sanitizeIdParam, viewTicket);
 router.get('/:id', authenticate, sanitizeIdParam, getBooking);
 router.patch('/:id/confirm', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, confirmBooking);
 router.patch('/:id/issue', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, issueBooking);
+router.patch('/:id/seen', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, markBookingSeen);
+// Multipart: the physical-ticket photo is required proof of issue.
+router.post('/:id/ready', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, uploadTicketImage, markBookingReady);
 router.patch('/:id/reject', authenticate, authorize('agent', 'agency_admin'), sanitizeIdParam, rejectBooking);
 
 export default router;

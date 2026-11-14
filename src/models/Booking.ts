@@ -49,6 +49,22 @@ export interface IBooking extends Document {
   ticketImage?: string;
   ticketHash?: string;
   merchantReceiptImage?: string;
+  /**
+   * System-generated booking receipt. Always exists once a booking is paid, so
+   * the passenger has proof even before an agent issues the physical ticket.
+   */
+  receiptImage?: string;
+  /* ---- Agent handling / physical ticket proof ---- */
+  /** True once an agent has acknowledged the booking (without issuing it yet). */
+  agentSeen: boolean;
+  agentSeenAt?: Date;
+  agentSeenBy?: mongoose.Types.ObjectId;
+  /** Set when the agent marked the physical ticket as ready. */
+  readyAt?: Date;
+  readyBy?: mongoose.Types.ObjectId;
+  /** Photo of the physical ticket, uploaded by the agent as proof. */
+  ticketProofImage?: string;
+  ticketProofUploadedAt?: Date;
   ticketDownloaded: boolean;
   ticketDownloadCount: number;
   paymentStatus: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded';
@@ -135,6 +151,14 @@ const bookingSchema = new Schema<IBooking>(
     ticketImage: { type: String },
     ticketHash: { type: String },
     merchantReceiptImage: { type: String },
+    receiptImage: { type: String },
+    agentSeen: { type: Boolean, default: false },
+    agentSeenAt: { type: Date },
+    agentSeenBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    readyAt: { type: Date },
+    readyBy: { type: Schema.Types.ObjectId, ref: 'User' },
+    ticketProofImage: { type: String },
+    ticketProofUploadedAt: { type: Date },
     ticketDownloaded: { type: Boolean, default: false },
     ticketDownloadCount: { type: Number, default: 0 },
     paymentStatus: { type: String, enum: ['pending', 'processing', 'paid', 'failed', 'refunded'], default: 'pending' },

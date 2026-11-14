@@ -25,6 +25,7 @@ import { captureCommissionAndSettle } from '../services/PayoutCommissionService'
 import { getKigaliDateStr, getKigaliTimeMinutes } from '../utils/time';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
+import { generateReceiptImage } from '../utils/receiptImage';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
@@ -41,6 +42,121 @@ async function getPayoutConfig() {
 /** Round to 2 decimals for stored settlement figures. */
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
+}
+
+/**
+ * Sends an in-app notification to every agent assigned to the booking's route,
+ * so a new booking is not missed even when the app is closed.
+ */
+async function notifyRouteAgents(booking: any, message: string) {
+  try {
+    const routeId = booking.route?._id || booking.route;
+    if (!routeId) return;
+
+    // Platform agents are agency-less by design and are assigned routes by a
+    // system admin, so the route is the only reliable link to the booking.
+    // Match both the legacy single role and the multi-role array.
+    const agents = await User.find({
+      $and: [
+        { $or: [{ role: 'agent' }, { roles: 'agent' }] },
+        { assignedRoutes: routeId },
+      ],
+    }).select('_id');
+
+    for (const agent of agents) {
+      await Notification.create({
+        user: agent._id,
+        booking: booking._id,
+        type: 'booking_created',
+        title: 'New Booking',
+        message,
+        metadata: {
+          bookingId: booking._id,
+          referenceCode: booking.referenceCode,
+          travelDate: booking.travelDate,
+          travelTime: booking.travelTime,
+        },
+      });
+
+      // Live alert for an agent with the app open. The persisted Notification
+      // above still surfaces the booking after the event has been consumed.
+      emitToUser(agent._id.toString(), 'new_booking', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        message,
+        origin: booking.origin,
+        destination: booking.destination,
+        travelDate: booking.travelDate,
+        travelTime: booking.travelTime,
+        seats: booking.seats,
+      });
+    }
+  } catch (err) {
+    console.warn('Agent new-booking notification failed:', err);
+  }
+}
+
+/** Human-readable payment channel for the receipt. */
+function paymentMethodLabel(method?: string): string {
+  switch (method) {
+    case 'mom':
+      return 'MTN MoMo';
+    case 'airtel':
+      return 'Airtel Money';
+    case 'mpesa':
+      return 'M-Pesa';
+    default:
+      return 'Mobile Money';
+  }
+}
+
+/**
+ * Generates (once) the booking receipt the passenger can always fall back on,
+ * even before an agent issues a physical ticket. Saved on the booking so the
+ * app and the web dashboard can display it without regenerating.
+ */
+async function ensureBookingReceipt(booking: any): Promise<string | undefined> {
+  if (booking.receiptImage) return booking.receiptImage;
+
+  try {
+    const agencyName =
+      booking.agency?.name ||
+      (booking.agency ? (await Agency.findById(booking.agency).select('name'))?.name : undefined) ||
+      'Katisha';
+
+    const receipt = await generateReceiptImage({
+      referenceCode: booking.referenceCode,
+      origin: booking.origin,
+      destination: booking.destination,
+      travelDate: new Date(booking.travelDate).toISOString().split('T')[0],
+      travelTime: booking.travelTime,
+      seats: booking.seats,
+      seatNumbers: booking.seatNumbers,
+      totalAmount: Number(booking.totalAmount || 0) + Number(booking.systemFee || 0),
+      passengerName:
+        booking.passengerDetails?.[0]?.name ||
+        booking.guestName ||
+        'Passenger',
+      passengerPhone:
+        booking.passengerDetails?.[0]?.phone ||
+        booking.guestPhone ||
+        booking.contactPhone ||
+        '',
+      agencyName,
+      paymentMethod: paymentMethodLabel(booking.paymentMethod),
+    });
+
+    const url = await uploadBuffer(
+      receipt.buffer,
+      `receipt-${booking.referenceCode}-${Date.now()}.png`
+    );
+    await Booking.findByIdAndUpdate(booking._id, { receiptImage: url });
+    booking.receiptImage = url;
+    return url;
+  } catch (err) {
+    console.error('Receipt generation failed (non-fatal):', err);
+    return undefined;
+  }
 }
 
 /**
@@ -94,6 +210,12 @@ export async function issueTicketForBooking(booking: any, payment: any): Promise
     ticketImage: ticketImageUrl,
     ticketHash: ticketData.hash,
   });
+
+  // The receipt is independent of the physical ticket: the passenger always
+  // has proof of payment, even before the agent uploads the ticket photo.
+  const bookingSnapshot =
+    typeof booking.toObject === 'function' ? booking.toObject() : booking;
+  await ensureBookingReceipt({ ...bookingSnapshot, agency });
 
   if (booking.user) {
     emitToUser(booking.user.toString(), 'ticket_uploaded', {
@@ -397,6 +519,13 @@ export async function createBooking(req: AuthRequest, res: Response) {
         message: `New booking ${referenceCode} - ${totalAmount} RWF`,
       });
     }
+
+    // Persist a notification for every agent on this route, so the alert is
+    // still visible after the socket event has been consumed.
+    notifyRouteAgents(
+      booking,
+      `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
+    );
 
     // Find agency admin first (needed for notification logic)
     let agencyAdminUser: any = null;
@@ -723,6 +852,13 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         message: `New booking ${referenceCode} - ${totalAmount} RWF`,
       });
     }
+
+    // Persist a notification for every agent on this route, so the alert is
+    // still visible after the socket event has been consumed.
+    notifyRouteAgents(
+      booking,
+      `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
+    );
 
     // Generate auth tokens so the guest is auto-logged in
     const tokenPayload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
@@ -1161,7 +1297,16 @@ export async function issueBooking(req: AuthRequest, res: Response) {
     booking.status = 'issued';
     booking.issuedBy = req.user!.userId as any;
     booking.issuedAt = new Date();
+    booking.readyAt = new Date();
+    booking.readyBy = req.user!.userId as any;
+    if (!booking.agentSeen) {
+      booking.agentSeen = true;
+      booking.agentSeenAt = new Date();
+      booking.agentSeenBy = req.user!.userId as any;
+    }
     await booking.save();
+
+    await ensureBookingReceipt(booking);
 
     emitToAgency(booking.agency.toString(), 'booking_issued', {
       bookingId: booking._id,
@@ -1179,11 +1324,145 @@ export async function issueBooking(req: AuthRequest, res: Response) {
         booking: booking._id,
         type: 'booking_issued',
         title: 'Ticket Issued',
-        message: `Your ticket ${booking.referenceCode} has been issued.`,
+        message: `Your ticket ${booking.referenceCode} has been issued and is ready.`,
       });
     }
 
     return sendSuccess(res, { booking }, 'Ticket issued');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Agent acknowledges they have seen a paid, confirmed booking. This does not
+ * issue the ticket: the booking stays "confirmed" until the agent has printed /
+ * collected the physical ticket, photographed it and marked it ready.
+ */
+export async function markBookingSeen(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    const booking = await Booking.findById(id).populate('route', 'origin destination');
+
+    if (!booking) return sendError(res, 'Booking not found', 404);
+    if (booking.paymentStatus !== 'paid') {
+      return sendError(res, 'This booking has not been paid yet', 400);
+    }
+    if (booking.status === 'pending') {
+      return sendError(res, 'This booking has not been confirmed yet', 400);
+    }
+    if (booking.status === 'cancelled' || booking.status === 'rejected') {
+      return sendError(res, 'This booking is no longer active', 400);
+    }
+
+    if (!booking.agentSeen) {
+      booking.agentSeen = true;
+      booking.agentSeenAt = new Date();
+      booking.agentSeenBy = req.user!.userId as any;
+      await booking.save();
+    }
+
+    emitToAgency(booking.agency.toString(), 'booking_seen', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+      agentSeenAt: booking.agentSeenAt,
+    });
+
+    // Let the agency admin know the agent has picked up the booking.
+    try {
+      const admins = await User.find({ agency: booking.agency, role: 'agency_admin' }).select('_id');
+      for (const admin of admins) {
+        await Notification.create({
+          user: admin._id,
+          booking: booking._id,
+          type: 'booking_seen',
+          title: 'Booking Seen by Agent',
+          message: `Booking ${booking.referenceCode} has been seen by an agent. Route: ${booking.origin} → ${booking.destination}.`,
+        });
+      }
+    } catch (notifyErr) {
+      console.warn('Agency admin seen notification failed:', notifyErr);
+    }
+
+    return sendSuccess(res, { booking }, 'Booking marked as seen');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/**
+ * Agent has issued the physical ticket and photographed it. The photo is
+ * mandatory proof: the passenger is notified only after it is stored.
+ */
+export async function markBookingReady(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    if (!req.file) {
+      return sendError(res, 'A photo of the issued ticket is required', 400);
+    }
+
+    const booking = await Booking.findById(id);
+    if (!booking) return sendError(res, 'Booking not found', 404);
+    if (booking.paymentStatus !== 'paid') {
+      return sendError(res, 'This booking has not been paid yet', 400);
+    }
+    if (booking.status !== 'confirmed' && booking.status !== 'issued') {
+      return sendError(res, 'This booking is not ready to be issued', 400);
+    }
+
+    const imagePath = path.resolve(env.uploadDir, 'tickets', req.file.filename);
+    const proofUrl = await uploadImage(imagePath);
+
+    const now = new Date();
+    booking.ticketProofImage = proofUrl;
+    booking.ticketProofUploadedAt = now;
+    booking.readyAt = now;
+    booking.readyBy = req.user!.userId as any;
+    if (!booking.agentSeen) {
+      booking.agentSeen = true;
+      booking.agentSeenAt = now;
+      booking.agentSeenBy = req.user!.userId as any;
+    }
+    if (booking.status !== 'issued') {
+      booking.status = 'issued';
+      booking.issuedBy = req.user!.userId as any;
+      booking.issuedAt = now;
+    }
+    await booking.save();
+
+    // The receipt is always available, even if the proof photo is later
+    // removed or the booking is viewed offline.
+    await ensureBookingReceipt(booking);
+
+    emitToAgency(booking.agency.toString(), 'booking_ready', {
+      bookingId: booking._id,
+      referenceCode: booking.referenceCode,
+      ticketProofImage: proofUrl,
+    });
+
+    if (booking.user) {
+      emitToUser(booking.user.toString(), 'booking_status', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        status: 'issued',
+      });
+      emitToUser(booking.user.toString(), 'ticket_uploaded', {
+        bookingId: booking._id,
+        referenceCode: booking.referenceCode,
+        ticketProofImage: proofUrl,
+        receiptImage: booking.receiptImage,
+      });
+      await Notification.create({
+        user: booking.user,
+        booking: booking._id,
+        type: 'ticket_uploaded',
+        title: 'Your Ticket is Ready',
+        message: `Your physical ticket for ${booking.referenceCode} has been issued. The photo proof is available in the app.`,
+        metadata: { ticketProofImage: proofUrl, receiptImage: booking.receiptImage },
+      });
+    }
+
+    return sendSuccess(res, { booking }, 'Ticket marked ready with proof');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
@@ -1331,6 +1610,10 @@ export async function viewTicket(req: AuthRequest, res: Response) {
       return sendError(res, 'Ticket is not available yet — payment has not been confirmed.', 402);
     }
 
+    // The fallback receipt must exist for every paid booking, even if no agent
+    // has uploaded the physical-ticket photo yet.
+    const receiptImage = await ensureBookingReceipt(booking);
+
     // Get or generate ticket
     let existingTicket = await Ticket.findOne({ booking: booking._id });
 
@@ -1404,6 +1687,7 @@ export async function viewTicket(req: AuthRequest, res: Response) {
         imageUrl: existingTicket!.imageUrl,
         hash: existingTicket!.hash,
       },
+      receiptImage,
       booking: {
         referenceCode: booking.referenceCode,
         origin: booking.origin,
@@ -1417,6 +1701,10 @@ export async function viewTicket(req: AuthRequest, res: Response) {
         passengerDetails: booking.passengerDetails,
         status: booking.status,
         paymentStatus: booking.paymentStatus,
+        agentSeen: booking.agentSeen,
+        readyAt: booking.readyAt,
+        ticketProofImage: booking.ticketProofImage,
+        receiptImage,
         agency: booking.agency,
       },
     });
@@ -1543,6 +1831,8 @@ export async function getAgentBookings(req: AuthRequest, res: Response) {
       .populate('confirmedBy', 'name username')
       .populate('rejectedBy', 'name username')
       .populate('handledBy', 'name username')
+      .populate('agentSeenBy', 'name username')
+      .populate('readyBy', 'name username')
       .sort({ createdAt: -1 })
       .skip(skip)
       .limit(limit);
