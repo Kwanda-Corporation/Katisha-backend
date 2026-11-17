@@ -10,6 +10,7 @@ import { connectDatabase } from './config/database';
 import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
+import { initPush } from './services/PushService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
 import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
@@ -113,6 +114,7 @@ async function start() {
   await loadPayoutPin();
 
   initCloudinary();
+  initPush();
   initSocket(httpServer);
 
   startTicketCleanup();

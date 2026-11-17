@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { register, login, refreshToken, getProfile, updateProfile, changePassword, forgotPassword, verifyCode, resetPassword, createUserWithInvite, verifySetupToken, setupAccount, getRewards, googleAuth, completeProfile } from '../controllers/AuthController';
+import { register, login, refreshToken, getProfile, updateProfile, changePassword, forgotPassword, verifyCode, resetPassword, createUserWithInvite, verifySetupToken, setupAccount, getRewards, googleAuth, completeProfile, registerDeviceToken, unregisterDeviceToken } from '../controllers/AuthController';
 import { authenticate, authorize } from '../middlewares/auth';
 import { loginLimiter, registerLimiter, forgotPasswordLimiter, changePasswordLimiter } from '../middlewares/rateLimiter';
 
@@ -20,6 +20,8 @@ router.post('/create-user', authenticate, authorize('system_admin', 'agency_admi
 router.get('/verify-setup', verifySetupToken);
 router.post('/setup-account', setupAccount);
 router.get('/rewards', authenticate, getRewards);
+router.post('/device-token', authenticate, registerDeviceToken);
+router.delete('/device-token', authenticate, unregisterDeviceToken);
 router.post('/logout', (_req, res) => res.status(204).send());
 
 export default router;

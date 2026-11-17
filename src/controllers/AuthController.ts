@@ -657,3 +657,58 @@ export async function resetPassword(req: Request, res: Response) {
     return sendError(res, 'Failed to reset password', 500);
   }
 }
+
+/**
+ * Registers (or refreshes) the FCM token for the current device. Called after
+ * login and whenever Firebase rotates the token.
+ */
+export async function registerDeviceToken(req: AuthRequest, res: Response) {
+  try {
+    const token = String(req.body?.token ?? '').trim();
+    const platform = ['android', 'ios', 'web'].includes(req.body?.platform)
+      ? (req.body.platform as 'android' | 'ios' | 'web')
+      : 'android';
+
+    if (!token) return sendError(res, 'Device token is required');
+    if (token.length > 4096) return sendError(res, 'Invalid device token');
+
+    const user = await User.findById(req.user!.userId);
+    if (!user) return sendError(res, 'User not found', 404);
+
+    // A phone that signs into another account must stop receiving the previous
+    // account's pushes, so silently detach this token from every other user.
+    await User.updateMany(
+      { _id: { $ne: user._id }, 'deviceTokens.token': token },
+      { $pull: { deviceTokens: { token } } },
+    );
+
+    // A token identifies one install, so remove it from this account first and
+    // keep only the most recent devices. Without the cap a client that keeps
+    // requesting tokens could grow the document without bound.
+    const existing = (user.deviceTokens || []).filter((entry) => entry.token !== token);
+    existing.push({ token, platform, updatedAt: new Date() });
+    user.deviceTokens = existing.slice(-10) as any;
+    await user.save();
+
+    return sendSuccess(res, { registered: true }, 'Device registered for push notifications');
+  } catch (error: any) {
+    return sendError(res, 'Could not register device', 500);
+  }
+}
+
+/** Removes a device token, e.g. on logout so the phone stops receiving pushes. */
+export async function unregisterDeviceToken(req: AuthRequest, res: Response) {
+  try {
+    const token = String(req.body?.token ?? '').trim();
+    if (!token) return sendError(res, 'Device token is required');
+
+    await User.updateOne(
+      { _id: req.user!.userId },
+      { $pull: { deviceTokens: { token } } },
+    );
+
+    return sendSuccess(res, null, 'Device unregistered');
+  } catch (error: any) {
+    return sendError(res, 'Could not unregister device', 500);
+  }
+}

@@ -1,6 +1,7 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import { verifyAccessToken } from '../utils/jwt';
+import { pushForUserEvent } from './PushService';
 
 let io: Server | null = null;
 
@@ -57,6 +58,8 @@ export function emitToAgency(agencyId: string, event: string, data: any) {
 
 export function emitToUser(userId: string, event: string, data: any) {
   if (io) io.to(`user:${userId}`).emit(event, data);
+  // Mirror the alert to FCM so a backgrounded/closed app is woken by the OS.
+  pushForUserEvent(userId, event, data);
 }
 
 /**
@@ -71,11 +74,20 @@ export function emitPaymentStatus(userId: string, data: {
   referenceCode: string;
   status: 'confirmed' | 'failed';
 }) {
-  if (!io) return;
-  io.to(`user:${userId}`).emit('booking_status', data);
-  if (data.status === 'confirmed') {
-    io.to(`user:${userId}`).emit('payment:confirmed', data);
-  } else {
-    io.to(`user:${userId}`).emit('payment:failed', data);
+  if (io) {
+    io.to(`user:${userId}`).emit('booking_status', data);
+    if (data.status === 'confirmed') {
+      io.to(`user:${userId}`).emit('payment:confirmed', data);
+    } else {
+      io.to(`user:${userId}`).emit('payment:failed', data);
+    }
   }
+
+  // One push per payment outcome (the socket deliberately emits two event names
+  // for client compatibility, but the user only needs one notification).
+  pushForUserEvent(
+    userId,
+    data.status === 'confirmed' ? 'payment:confirmed' : 'payment:failed',
+    data,
+  );
 }

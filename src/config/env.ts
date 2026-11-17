@@ -78,6 +78,17 @@ export const env = {
     apiKey: process.env.CLOUDINARY_API_KEY || '',
     apiSecret: process.env.CLOUDINARY_API_SECRET || '',
   },
+  firebase: {
+    // Path to the service-account JSON downloaded from Firebase console.
+    serviceAccountPath:
+      process.env.FIREBASE_SERVICE_ACCOUNT_PATH ||
+      process.env.GOOGLE_APPLICATION_CREDENTIALS ||
+      '',
+    // Inline service-account JSON, or its base64 encoding. Handy for container
+    // platforms that pass secrets as single-line environment variables.
+    serviceAccountJson: process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '',
+    projectId: process.env.FIREBASE_PROJECT_ID || 'katisha-c19f3',
+  },
   smtp: {
     host: process.env.SMTP_HOST || '',
     port: parseInt(process.env.SMTP_PORT || '587', 10),

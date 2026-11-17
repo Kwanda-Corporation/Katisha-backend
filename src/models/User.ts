@@ -26,6 +26,17 @@ export interface IUser extends Document {
   loyaltyPoints: number;
   freeTickets: number;
   bookingCount: number;
+  /**
+   * Firebase Cloud Messaging registration tokens for this account's devices.
+   * A user can be signed in on several phones/tablets, and a stale token must
+   * not take the others down with it, so tokens are stored individually and
+   * pruned when FCM reports them as unregistered.
+   */
+  deviceTokens: {
+    token: string;
+    platform: 'android' | 'ios' | 'web';
+    updatedAt: Date;
+  }[];
   failedLoginAttempts: number;
   lockedUntil?: Date;
   /* ---- Promoter program ---- */
@@ -80,6 +91,14 @@ const userSchema = new Schema<IUser>(
     loyaltyPoints: { type: Number, default: 0 },
     freeTickets: { type: Number, default: 0 },
     bookingCount: { type: Number, default: 0 },
+    deviceTokens: [
+      {
+        _id: false,
+        token: { type: String, required: true },
+        platform: { type: String, enum: ['android', 'ios', 'web'], default: 'android' },
+        updatedAt: { type: Date, default: Date.now },
+      },
+    ],
     failedLoginAttempts: { type: Number, default: 0 },
     lockedUntil: { type: Date },
     promoterCode: { type: String, trim: true, uppercase: true },
@@ -96,6 +115,8 @@ userSchema.index({ phone: 1 });
 userSchema.index({ role: 1 });
 userSchema.index({ roles: 1 });
 userSchema.index({ promoterCode: 1 }, { sparse: true, unique: true });
+// Device-token lookups (push fan-out) and de-duplication.
+userSchema.index({ 'deviceTokens.token': 1 });
 
 /**
  * Keep `roles` consistent with the legacy `role` field, and guarantee the
@@ -129,6 +150,7 @@ const PRIVATE_FIELDS = [
   'setupToken',
   'setupTokenExpires',
   'promoterPayoutPhone',
+  'deviceTokens',
   '__v',
 ] as const;
 
