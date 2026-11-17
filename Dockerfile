@@ -19,7 +19,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev
 COPY --from=builder /app/dist ./dist
 # writable dir for generated ticket files / uploaded assets
-RUN mkdir -p uploads && chown -R node:node /app
+RUN mkdir -p uploads/tickets && chown -R node:node /app
 # run as non-root
 USER node
 

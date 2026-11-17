@@ -1,4 +1,4 @@
-import express from 'express';
+import express, { NextFunction, Request, Response } from 'express';
 import { createServer } from 'http';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -66,8 +66,10 @@ app.use(express.urlencoded({ extended: true }));
 // Input validation and sanitization
 app.use(validateInput);
 
-// Secure uploads directory - require auth or valid referer
-app.use('/uploads', optionalAuthForUploads, express.static(path.resolve(__dirname, '../uploads')));
+// Secure uploads directory - require auth or valid referer. Resolve from the
+// same `UPLOAD_DIR` the upload middleware writes to, so the files can always
+// be served back even when the deployment changes the directory.
+app.use('/uploads', optionalAuthForUploads, express.static(path.resolve(env.uploadDir)));
 
 // pawaPay webhook must NOT be rate-limited or behind authentication, and must
 // stay reachable even if the /api limiter is saturated.
@@ -79,6 +81,29 @@ app.use('/api', routes);
 
 app.get('/health', (_req, res) => {
   res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+/**
+ * Last-resort error handler. Without it Express answers with an HTML
+ * "Internal Server Error" page, which the Flutter client can only surface as a
+ * wall of markup. Keeping the envelope JSON means the app can show the real
+ * message (or a friendly fallback) for every failure.
+ */
+app.use((err: any, _req: Request, res: Response, next: NextFunction) => {
+  if (res.headersSent) return next(err);
+
+  console.error('[API] Unhandled error:', err);
+  const status =
+    typeof err?.status === 'number' && err.status >= 400 && err.status < 600
+      ? err.status
+      : 500;
+  return res.status(status).json({
+    ok: false,
+    message:
+      status < 500
+        ? err?.message || 'The request could not be completed.'
+        : 'Something went wrong on the server. Please try again.',
+  });
 });
 
 async function start() {
