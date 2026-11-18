@@ -377,6 +377,7 @@ export async function login(req: Request, res: Response) {
       $or: [
         ...(phoneVariants.length ? [{ phone: { $in: phoneVariants } }] : []),
         { username: trimmed.toLowerCase() },
+        { email: trimmed.toLowerCase() },
       ],
     });
     if (!user) {
