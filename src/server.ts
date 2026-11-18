@@ -11,7 +11,7 @@ import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
 import { initPush } from './services/PushService';
-import { getPaymentCountries } from './services/PaymentOptionsService';
+import { startPaymentOptionsRefresh } from './services/PaymentOptionsService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
 import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
@@ -119,9 +119,9 @@ async function start() {
   initPush();
   initSocket(httpServer);
 
-  // Warm the pawaPay country/provider cache so the first payment sheet opens
-  // without waiting on the external API.
-  void getPaymentCountries().catch(() => {});
+  // Warm the pawaPay country/provider cache now and keep it warm for the life
+  // of the process, so the payment sheet never waits on the external API.
+  startPaymentOptionsRefresh();
 
   startTicketCleanup();
   startPayoutReconciler();

@@ -21,11 +21,18 @@ import {
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
 const FALLBACK_TTL_MS = 60 * 1000;
+/** Proactive refresh cadence, so the cache is never the thing a user waits on. */
+const REFRESH_INTERVAL_MS = 8 * 60 * 1000;
+/** pawaPay call budget. A slow call must not hold up the payment sheet. */
+const FETCH_TIMEOUT_MS = 5000;
+/** How long a cold process may block a request before serving the fallback. */
+const COLD_START_BUDGET_MS = 2500;
 
 type Cached = { countries: PaymentCountryOption[]; at: number; live: boolean };
 
 let cache: Cached | null = null;
 let inFlight: Promise<PaymentCountryOption[]> | null = null;
+let refreshTimer: ReturnType<typeof setInterval> | null = null;
 
 function getBaseUrl(): string {
   return env.paymentEnv === 'production'
@@ -112,19 +119,19 @@ async function fetchLive(): Promise<PaymentCountryOption[]> {
 
   const response = await axios.get(`${getBaseUrl()}/v2/active-conf`, {
     headers: { Authorization: `Bearer ${token}` },
-    timeout: 8000,
+    timeout: FETCH_TIMEOUT_MS,
   });
   const countries = normalizeCountries(response.data?.countries);
   if (countries.length === 0) throw new Error('pawaPay returned no active countries');
   return countries;
 }
 
-/** Countries + providers currently available for deposits. */
-export async function getPaymentCountries(): Promise<PaymentCountryOption[]> {
-  if (cache && Date.now() - cache.at < (cache.live ? CACHE_TTL_MS : FALLBACK_TTL_MS)) {
-    return cache.countries;
-  }
-
+/**
+ * Single-flight refresh. Never throws: on failure the last good catalogue is
+ * kept (a stale live list beats the curated fallback) and retried after a
+ * minute instead of ten.
+ */
+function refresh(): Promise<PaymentCountryOption[]> {
   if (!inFlight) {
     inFlight = (async () => {
       try {
@@ -133,17 +140,60 @@ export async function getPaymentCountries(): Promise<PaymentCountryOption[]> {
         return countries;
       } catch (error: any) {
         console.warn(
-          '[PaymentOptions] Live pawaPay configuration unavailable, using fallback:',
+          '[PaymentOptions] Live pawaPay configuration unavailable, keeping the last known catalogue:',
           error?.message || error,
         );
-        cache = { countries: FALLBACK_COUNTRIES, at: Date.now(), live: false };
-        return FALLBACK_COUNTRIES;
+        cache = {
+          countries: cache?.countries?.length ? cache.countries : FALLBACK_COUNTRIES,
+          at: Date.now(),
+          live: false,
+        };
+        return cache.countries;
       } finally {
         inFlight = null;
       }
     })();
   }
   return inFlight;
+}
+
+/**
+ * Countries + providers currently available for deposits.
+ *
+ * Stale-while-revalidate: once anything is cached the answer is returned
+ * synchronously and pawaPay is refreshed in the background, so a request never
+ * waits on the external API. Only a cold process can block, and only for
+ * [COLD_START_BUDGET_MS].
+ */
+export function getPaymentCountries(): Promise<PaymentCountryOption[]> {
+  if (cache) {
+    const ttl = cache.live ? CACHE_TTL_MS : FALLBACK_TTL_MS;
+    if (Date.now() - cache.at >= ttl) {
+      // Serve what we have; the refresh lands for the next visitor.
+      void refresh();
+    }
+    return Promise.resolve(cache.countries);
+  }
+
+  const budget = new Promise<PaymentCountryOption[]>((resolve) => {
+    const timer = setTimeout(() => resolve(FALLBACK_COUNTRIES), COLD_START_BUDGET_MS);
+    // Do not keep the process alive for a timeout that is about to be moot.
+    (timer as any).unref?.();
+  });
+  return Promise.race([refresh(), budget]);
+}
+
+/**
+ * Keeps the catalogue warm for the life of the process: warm once at boot and
+ * refresh on a timer, so no request ever hits a cold cache.
+ */
+export function startPaymentOptionsRefresh(): void {
+  if (refreshTimer) return;
+  void refresh();
+  refreshTimer = setInterval(() => {
+    void refresh();
+  }, REFRESH_INTERVAL_MS);
+  (refreshTimer as any).unref?.();
 }
 
 /** The active configuration for one country, or null when not supported. */
