@@ -11,9 +11,11 @@ import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
 import { initPush } from './services/PushService';
+import { getPaymentCountries } from './services/PaymentOptionsService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
 import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
+import { startAgentReminderService, stopAgentReminderService } from './services/AgentReminderService';
 import { startPromoterPayoutScheduler, stopPromoterPayoutScheduler } from './services/PayoutCommissionService';
 import pawaPayRoutes from './routes/pawapay.routes';
 import { apiLimiter } from './middlewares/rateLimiter';
@@ -117,9 +119,14 @@ async function start() {
   initPush();
   initSocket(httpServer);
 
+  // Warm the pawaPay country/provider cache so the first payment sheet opens
+  // without waiting on the external API.
+  void getPaymentCountries().catch(() => {});
+
   startTicketCleanup();
   startPayoutReconciler();
   startDepositVerifier();
+  startAgentReminderService();
   startPromoterPayoutScheduler();
 
 
@@ -139,6 +146,7 @@ async function shutdown(signal: string) {
     stopTicketCleanup();
     stopPayoutReconciler();
     stopDepositVerifier();
+    stopAgentReminderService();
     stopPromoterPayoutScheduler();
     closeSocket();
     httpServer.close();

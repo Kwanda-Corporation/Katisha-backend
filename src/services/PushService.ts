@@ -1,4 +1,5 @@
 import fs from 'fs';
+import path from 'path';
 import {
   applicationDefault,
   cert,
@@ -33,8 +34,13 @@ type PushPayload = {
 
 /** Android channel created by the app (see notification_service_impl.dart). */
 const ANDROID_CHANNEL_ID = 'Katisha_booking_alerts_v2';
+/** Loud, pinned channel used for alerts the field agent must act on. */
+const ANDROID_AGENT_CHANNEL_ID = 'Katisha_agent_alerts_v1';
 const ANDROID_ICON = 'ic_stat_katisha';
 const BRAND_COLOR = '#1D4ED8';
+
+/** Push types that must wake the recipient (field-agent action required). */
+const ACTION_REQUIRED_TYPES = new Set(['new_booking', 'booking_paid', 'agent_reminder']);
 
 let messaging: Messaging | null = null;
 
@@ -58,8 +64,14 @@ function loadServiceAccount(): ServiceAccount | null {
     }
   }
 
-  const file = env.firebase.serviceAccountPath;
-  if (file) {
+  const configuredFile = env.firebase.serviceAccountPath;
+  if (configuredFile) {
+    // Resolve relative paths from the server folder (src/ and dist/ both sit one
+    // level below it), so `./service-account.json` works no matter which
+    // directory the process was started from.
+    const file = path.isAbsolute(configuredFile)
+      ? configuredFile
+      : path.resolve(__dirname, '../../', configuredFile);
     try {
       if (!fs.existsSync(file)) {
         console.warn(`[Push] Service account file not found: ${file}`);
@@ -143,6 +155,7 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
     if (payload.type) data.type = payload.type;
     if (payload.entityId) data.entity_id = payload.entityId;
 
+    const actionRequired = ACTION_REQUIRED_TYPES.has(payload.type ?? '');
     const message: MulticastMessage = {
       tokens,
       notification: { title: payload.title, body: payload.body },
@@ -150,7 +163,7 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
       android: {
         priority: 'high',
         notification: {
-          channelId: ANDROID_CHANNEL_ID,
+          channelId: actionRequired ? ANDROID_AGENT_CHANNEL_ID : ANDROID_CHANNEL_ID,
           icon: ANDROID_ICON,
           color: BRAND_COLOR,
           sound: 'default',
@@ -160,13 +173,16 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
       },
       apns: {
         headers: {
+          // Time-sensitive wakes the lock screen for agent alarms.
           'apns-priority': '10',
+          ...(actionRequired ? { 'apns-push-type': 'alert' } : {}),
         },
         payload: {
           aps: {
             sound: 'default',
             badge: 1,
             'content-available': 1,
+            'interruption-level': actionRequired ? 'time-sensitive' : 'active',
           },
         },
       },
@@ -238,6 +254,52 @@ function buildPayload(event: string, data: any): PushPayload | null {
         entityId: bookingId,
         data: baseData,
       };
+
+    // ── Field-agent alerts ────────────────────────────────────────────────
+    // A paid booking is the agent's cue to issue the physical ticket and
+    // capture its photo; a closed one means they must not issue it at all.
+    case 'booking_paid': {
+      const origin = asString(data?.origin);
+      const destination = asString(data?.destination);
+      const route = origin && destination ? ` (${origin} → ${destination})` : '';
+      return {
+        title: `Booking${suffix} paid`,
+        body: `Booking${suffix}${route} has been paid. Issue the physical ticket and upload its photo.`,
+        type: 'booking_paid',
+        entityId: bookingId,
+        data: baseData,
+      };
+    }
+
+    case 'agent_reminder': {
+      const stage = asString(data?.stage);
+      return {
+        title: `Booking${suffix} needs attention`,
+        body:
+          asString(data?.message) ||
+          (stage === 'no_photo'
+            ? 'The ticket photo is still missing after 24 hours. Capture it now.'
+            : 'You have not confirmed this booking after 24 hours. Open it now.'),
+        type: 'agent_reminder',
+        entityId: bookingId,
+        data: { ...baseData, stage },
+      };
+    }
+
+    case 'booking_closed': {
+      const status = asString(data?.status).toLowerCase();
+      const rejected = status === 'rejected';
+      const reason = asString(data?.reason);
+      return {
+        title: `Booking${suffix} ${rejected ? 'rejected' : 'cancelled'}`,
+        body:
+          `Booking${suffix} was ${rejected ? 'rejected' : 'cancelled'}.` +
+          `${reason ? ` Reason: ${reason}` : ''} Do not issue a ticket for it.`,
+        type: 'booking_closed',
+        entityId: bookingId,
+        data: { ...baseData, status, reason },
+      };
+    }
 
     case 'booking_status': {
       const status = asString(data?.status).toLowerCase();

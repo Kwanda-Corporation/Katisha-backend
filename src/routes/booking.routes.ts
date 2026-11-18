@@ -6,7 +6,7 @@ import {
   viewTicket, verifyTicket,
   getAgentBookings, getPickupAgentBookings,
   getTakenSeats, getBookingsByAgency,
-  abandonBooking, getPaymentConfig,
+  abandonBooking, getPaymentConfig, getPaymentOptions,
   getPendingMomoPayments, approveMomoPayment, rejectMomoPayment,
   markFailedPaymentPaid,
 } from '../controllers/BookingController';
@@ -21,6 +21,8 @@ router.post('/guest', createGuestBooking);
 
 // Payment configuration (no auth required — merchant code is public)
 router.get('/payment-config', getPaymentConfig);
+// Location-aware payment options (countries, providers, currencies).
+router.get('/payment-options', getPaymentOptions);
 
 // Authenticated routes
 router.post('/', authenticate, createBooking);

@@ -68,7 +68,20 @@ export interface IBooking extends Document {
   ticketDownloaded: boolean;
   ticketDownloadCount: number;
   paymentStatus: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded';
-  paymentMethod?: 'mom' | 'airtel' | 'mpesa';
+  /** When the payment was confirmed. Basis for the 24h agent reminders. */
+  paidAt?: Date;
+  /** Provider family (mom, airtel, mpesa, orange, …). */
+  paymentMethod?: string;
+  /** pawaPay provider code used for the deposit (e.g. MTN_MOMO_RWA). */
+  paymentProvider?: string;
+  /** ISO3 country the traveller paid from. */
+  paymentCountry?: string;
+  /** Currency charged to the traveller (RWF for Rwanda). */
+  paymentCurrency?: string;
+  /** Amount in `paymentCurrency` (RWF ledger stays in pricing.customerTotal). */
+  paymentAmount?: number;
+  /** RWF value of one unit of `paymentCurrency` at the time of payment. */
+  fxRate?: number;
   paymentChannel?: 'momo_merchant' | 'pawapay_online';
   paymentFee?: number;
   paymentRef?: string;
@@ -162,7 +175,13 @@ const bookingSchema = new Schema<IBooking>(
     ticketDownloaded: { type: Boolean, default: false },
     ticketDownloadCount: { type: Number, default: 0 },
     paymentStatus: { type: String, enum: ['pending', 'processing', 'paid', 'failed', 'refunded'], default: 'pending' },
-    paymentMethod: { type: String, enum: ['mom', 'airtel', 'mpesa'] },
+    paidAt: { type: Date },
+    paymentMethod: { type: String },
+    paymentProvider: { type: String },
+    paymentCountry: { type: String },
+    paymentCurrency: { type: String },
+    paymentAmount: { type: Number },
+    fxRate: { type: Number },
     paymentChannel: { type: String, enum: ['momo_merchant', 'pawapay_online'] },
     paymentFee: { type: Number, default: 0 },
     paymentRef: { type: String },

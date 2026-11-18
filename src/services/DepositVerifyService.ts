@@ -5,6 +5,7 @@ import { paymentService } from './PaymentService';
 import { emitToUser, emitPaymentStatus } from './SocketService';
 import { env } from '../config/env';
 import { issueTicketForBooking } from '../controllers/BookingController';
+import { notifyAgentsBookingPaid } from './AgentNotifier';
 import { reverseCommission } from './CommissionService';
 import { captureCommissionAndSettle } from './PayoutCommissionService';
 
@@ -51,6 +52,10 @@ export async function applyDepositStatus(booking: any, payment: any, status: str
         console.error('[DepositVerify] Ticket generation failed:', ticketErr);
       }
     }
+
+    // The field agent can only work on a booking once it is paid: tell them to
+    // issue the physical ticket and capture the mandatory photo.
+    await notifyAgentsBookingPaid(booking);
 
     if (booking.user) {
       emitPaymentStatus(booking.user.toString(), {

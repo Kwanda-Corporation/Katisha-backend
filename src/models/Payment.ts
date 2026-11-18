@@ -2,8 +2,14 @@ import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IPayment extends Document {
   booking: mongoose.Types.ObjectId;
+  /** Amount in `currency` (local payment currency). */
   amount: number;
-  method: 'mom' | 'airtel' | 'mpesa';
+  currency: string;
+  /** ISO3 country of the payment provider. */
+  country?: string;
+  /** RWF value of one unit of `currency` at initiation. */
+  fxRate?: number;
+  method: string;
   phone: string;
   status: 'pending' | 'processing' | 'paid' | 'failed' | 'refunded';
   provider: string;
@@ -20,7 +26,10 @@ const paymentSchema = new Schema<IPayment>(
   {
     booking: { type: Schema.Types.ObjectId, ref: 'Booking', required: true },
     amount: { type: Number, required: true, min: 0 },
-    method: { type: String, enum: ['mom', 'airtel', 'mpesa'], required: true },
+    currency: { type: String, default: 'RWF' },
+    country: { type: String },
+    fxRate: { type: Number },
+    method: { type: String, required: true },
     phone: { type: String, required: true },
     status: { type: String, enum: ['pending', 'processing', 'paid', 'failed', 'refunded'], default: 'pending' },
     provider: { type: String, required: true },

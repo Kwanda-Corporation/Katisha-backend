@@ -61,15 +61,24 @@ export class PaymentService {
     amount: number;
     currency: string;
     phoneNumber: string;
-    method: 'mom' | 'airtel' | 'mpesa';
+    method: string;
+    /** pawaPay provider code selected by the traveller (country-aware). */
+    provider?: string;
+    /** ISO3 country of the selected provider. */
+    country?: string;
+    /** RWF value of one unit of `currency`, for reporting. */
+    fxRate?: number;
     bookingId: string;
   }): Promise<{ payment: any; depositId: string }> {
     const depositId = uuidv4();
-    const provider = PROVIDER_MAP[params.method];
+    const provider = params.provider || PROVIDER_MAP[params.method] || PROVIDER_MAP.mom;
 
     const payment = await Payment.create({
       booking: params.bookingId,
       amount: params.amount,
+      currency: params.currency,
+      country: params.country,
+      fxRate: params.fxRate,
       method: params.method,
       phone: params.phoneNumber,
       status: 'pending',

@@ -9,3 +9,8 @@ uploads/tickets/*
 .env.production
 *.log
 logs/
+
+# Firebase Admin SDK service account (full push access - never commit)
+firebase-service-account.json
+*firebase-adminsdk*.json
+*-service-account*.json

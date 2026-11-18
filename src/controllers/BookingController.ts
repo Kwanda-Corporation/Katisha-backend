@@ -23,11 +23,23 @@ import { attributePromoter, reverseCommission } from '../services/CommissionServ
 import { captureCommissionAndSettle } from '../services/PayoutCommissionService';
 
 import { getKigaliDateStr, getKigaliTimeMinutes } from '../utils/time';
+import {
+  convertFromRwf,
+  countryFromLocale,
+  countryFromPhone,
+  fxTable,
+  methodForProvider,
+  normalizeCountryCode,
+  normalizePhoneForCountry,
+  rwfPerUnit,
+} from '../utils/paymentLocations';
+import { getPaymentCountries, findProviderOption } from '../services/PaymentOptionsService';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
 import { agencyFilterForAgent, agentsForBooking } from '../utils/agentVisibility';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
+import { notifyAgentsBookingPaid, notifyAgentsBookingClosed } from '../services/AgentNotifier';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
 import { env } from '../config/env';
@@ -254,6 +266,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
       travelDate, travelTime, seats, passengerDetails,
       paymentMethod, phone,
       isBulkBooking, purpose, pickupDistrict, pickupDescription, contactPhone,
+      paymentProvider, paymentCountry,
     } = req.body;
 
     // Only online payment is supported
@@ -268,20 +281,31 @@ export async function createBooking(req: AuthRequest, res: Response) {
       return sendError(res, 'Missing required booking fields');
     }
 
+    // Resolve the selected country/provider against pawaPay's active options.
+    const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
+    const providerSelection = paymentProvider
+      ? await findProviderOption(requestedCountry, paymentProvider)
+      : null;
+    if (paymentProvider && !providerSelection) {
+      return sendError(
+        res,
+        'That payment option is not available in the selected country. Please pick another one.',
+        400,
+      );
+    }
+    const paymentCountryCode = providerSelection?.country.code || requestedCountry;
+    const paymentCurrency = providerSelection?.provider.currency || 'RWF';
+    const phonePrefix = providerSelection?.country.prefix || '250';
+    const resolvedProvider = providerSelection?.provider.provider;
+    const resolvedMethod = providerSelection?.provider.method || paymentMethod;
+
     // Fetch authenticated user's profile for ticket data
     const userProfile = await User.findById(req.user.userId).select('name phone');
     const passengerName = userProfile?.name || 'Passenger';
-    const bookingPhone = String(phone || '').replace(/\D/g, '');
-    const profilePhone = String(userProfile?.phone || '').replace(/\D/g, '');
-    const passengerPhone = (() => {
-      for (const candidate of [bookingPhone, profilePhone]) {
-        if (!candidate) continue;
-        const local = candidate.startsWith('250') ? candidate.slice(3) : candidate;
-        const clean = local.replace(/^0+/, '');
-        if (clean.length >= 9) return `250${clean.slice(0, 9)}`;
-      }
-      return phone;
-    })();
+    const passengerPhone = normalizePhoneForCountry(
+      String(phone || '') || String(userProfile?.phone || ''),
+      phonePrefix,
+    );
 
     const route = await Route.findById(routeId);
     if (!route) return sendError(res, 'Route not found', 404);
@@ -336,7 +360,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
     // guarantees the service fee is never eaten by transaction costs.
     const quote = ticketQuote({
       ticketPrice: totalAmount,
-      depositMno: mnoFromPaymentMethod(paymentMethod),
+      depositMno: mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
     });
     let systemFee = quote.service_fee;
@@ -360,6 +384,26 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const depositFee = payAmount > 0 ? quote.settlement.deposit_fee : 0;
     const payoutAmount = agencyAmount;
     const netSystemFee = payAmount > 0 ? round2(quote.settlement.service_fee_kept) : 0;
+    // Customer-facing amount in their own currency; RWF stays the ledger.
+    const paymentAmount = convertFromRwf(payAmount, paymentCurrency);
+    const fxRate = rwfPerUnit(paymentCurrency);
+
+    const providerMin = providerSelection?.provider.minAmount;
+    const providerMax = providerSelection?.provider.maxAmount;
+    if (paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
+      return sendError(
+        res,
+        `The minimum amount for ${providerSelection!.provider.name} is ${providerMin} ${paymentCurrency}. Please choose another payment option.`,
+        400,
+      );
+    }
+    if (paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
+      return sendError(
+        res,
+        `The maximum amount for ${providerSelection!.provider.name} is ${providerMax} ${paymentCurrency}. Please choose another payment option.`,
+        400,
+      );
+    }
 
     // Backend validation: customerTotal must cover ticket + Katisha fee + transaction fee
     if (payAmount > 0) {
@@ -403,7 +447,12 @@ export async function createBooking(req: AuthRequest, res: Response) {
       payoutTo: payAmount > 0 ? payoutConfig.phone : undefined,
       payoutStatus: 'pending',
       referenceCode,
-      paymentMethod,
+      paymentMethod: resolvedMethod,
+      paymentProvider: resolvedProvider,
+      paymentCountry: paymentCountryCode,
+      paymentCurrency,
+      paymentAmount,
+      fxRate,
       paymentChannel,
       paymentFee,
       status: 'confirmed',
@@ -449,10 +498,13 @@ export async function createBooking(req: AuthRequest, res: Response) {
       let result;
       try {
         result = await paymentService.initiateCollection({
-          amount: payAmount,
-          currency: 'RWF',
+          amount: paymentAmount,
+          currency: paymentCurrency,
           phoneNumber: passengerPhone,
-          method: paymentMethod,
+          method: resolvedMethod as any,
+          provider: resolvedProvider,
+          country: paymentCountryCode,
+          fxRate,
           bookingId: booking._id.toString(),
         });
       } catch (initErr: any) {
@@ -521,6 +573,12 @@ export async function createBooking(req: AuthRequest, res: Response) {
       booking,
       `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
     );
+
+    // Already-paid bookings (free tickets / simulated payments) need the agent
+    // to issue and photograph the physical ticket right away.
+    if (booking.paymentStatus === 'paid') {
+      await notifyAgentsBookingPaid(booking);
+    }
 
     // Find agency admin first (needed for notification logic)
     let agencyAdminUser: any = null;
@@ -594,6 +652,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       travelDate, travelTime, seats, passengerDetails,
       paymentMethod, phone,
       guestName, contactPhone,
+      paymentProvider, paymentCountry,
     } = req.body;
 
     // Only online payment is supported
@@ -606,6 +665,25 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     if (!guestName) {
       return sendError(res, 'Guest name is required for guest booking');
     }
+
+    // Resolve the selected country/provider against pawaPay's active options.
+    // Old clients that do not send a country keep the Rwandan defaults.
+    const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
+    const providerSelection = paymentProvider
+      ? await findProviderOption(requestedCountry, paymentProvider)
+      : null;
+    if (paymentProvider && !providerSelection) {
+      return sendError(
+        res,
+        'That payment option is not available in the selected country. Please pick another one.',
+        400,
+      );
+    }
+    const paymentCountryCode = providerSelection?.country.code || requestedCountry;
+    const paymentCurrency = providerSelection?.provider.currency || 'RWF';
+    const phonePrefix = providerSelection?.country.prefix || '250';
+    const resolvedProvider = providerSelection?.provider.provider;
+    const resolvedMethod = providerSelection?.provider.method || paymentMethod;
 
     const route = await Route.findById(routeId);
     if (!route) return sendError(res, 'Route not found', 404);
@@ -648,8 +726,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       return sendError(res, dateTimeError, 400);
     }
 
-    const normalizedPhone = phone.replace(/\D/g, '');
-    const cleanPhone = normalizedPhone.startsWith('250') ? normalizedPhone : `250${normalizedPhone.replace(/^0+/, '')}`;
+    const cleanPhone = normalizePhoneForCountry(phone, phonePrefix);
 
     let user = await User.findOne({ phone: cleanPhone });
     let isNewUser = false;
@@ -686,13 +763,34 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
 
     const quote = ticketQuote({
       ticketPrice: totalAmount,
-      depositMno: mnoFromPaymentMethod(paymentMethod),
+      depositMno: mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
     });
     const systemFee = quote.service_fee;
     const agencyAmount = totalAmount;
     const payAmount = quote.total_price;
     const paymentFee = quote.processing_fee;
+    // The traveller is charged in their own currency; RWF remains the ledger
+    // currency for the ticket, fees and settlements.
+    const paymentAmount = convertFromRwf(payAmount, paymentCurrency);
+    const fxRate = rwfPerUnit(paymentCurrency);
+
+    const providerMin = providerSelection?.provider.minAmount;
+    const providerMax = providerSelection?.provider.maxAmount;
+    if (paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
+      return sendError(
+        res,
+        `The minimum amount for ${providerSelection!.provider.name} is ${providerMin} ${paymentCurrency}. Please choose another payment option.`,
+        400,
+      );
+    }
+    if (paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
+      return sendError(
+        res,
+        `The maximum amount for ${providerSelection!.provider.name} is ${providerMax} ${paymentCurrency}. Please choose another payment option.`,
+        400,
+      );
+    }
 
     const payoutConfig = await getPayoutConfig();
     const depositFee = quote.settlement.deposit_fee;
@@ -741,7 +839,12 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       payoutTo: payoutConfig.phone,
       payoutStatus: 'pending',
       referenceCode,
-      paymentMethod,
+      paymentMethod: resolvedMethod,
+      paymentProvider: resolvedProvider,
+      paymentCountry: paymentCountryCode,
+      paymentCurrency,
+      paymentAmount,
+      fxRate,
       paymentChannel,
       paymentFee,
       status: 'confirmed',
@@ -783,10 +886,13 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       let result;
       try {
         result = await paymentService.initiateCollection({
-          amount: payAmount,
-          currency: 'RWF',
+          amount: paymentAmount,
+          currency: paymentCurrency,
           phoneNumber: cleanPhone,
-          method: paymentMethod,
+          method: resolvedMethod as any,
+          provider: resolvedProvider,
+          country: paymentCountryCode,
+          fxRate,
           bookingId: booking._id.toString(),
         });
       } catch (initErr: any) {
@@ -854,6 +960,12 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       booking,
       `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
     );
+
+    // Already-paid bookings (free tickets / simulated payments) need the agent
+    // to issue and photograph the physical ticket right away.
+    if (booking.paymentStatus === 'paid') {
+      await notifyAgentsBookingPaid(booking);
+    }
 
     // Generate auth tokens so the guest is auto-logged in
     const tokenPayload = { userId: user._id.toString(), role: user.role, email: user.email || '' };
@@ -1082,6 +1194,8 @@ export async function trackBooking(req: AuthRequest, res: Response) {
               await issueTicketForBooking(booking, payment);
             }
 
+            await notifyAgentsBookingPaid(booking);
+
             if (booking.user) {
               emitPaymentStatus(booking.user.toString(), {
                 bookingId: booking._id.toString(),
@@ -1182,6 +1296,8 @@ export async function trackBookingStatus(req: AuthRequest, res: Response) {
                 }
               }
             }
+
+            await notifyAgentsBookingPaid(booking);
 
             if (booking.user) {
               emitPaymentStatus(booking.user.toString(), {
@@ -1489,6 +1605,8 @@ export async function rejectBooking(req: AuthRequest, res: Response) {
       referenceCode: booking.referenceCode,
       reason,
     });
+
+    await notifyAgentsBookingClosed(booking, 'rejected', reason);
 
     if (booking.user) {
       emitToUser(booking.user.toString(), 'booking_status', {
@@ -1870,6 +1988,8 @@ export async function cancelBooking(req: AuthRequest, res: Response) {
       referenceCode: booking.referenceCode,
     });
 
+    await notifyAgentsBookingClosed(booking, 'cancelled');
+
     if (booking.user) {
       emitToUser(booking.user.toString(), 'booking_status', {
         bookingId: booking._id,
@@ -2043,6 +2163,45 @@ export async function getPaymentConfig(_req: AuthRequest, res: Response) {
   }
 }
 
+/**
+ * Public payment options for the traveller's location.
+ *
+ * Returns pawaPay's active countries/providers (cached), the country detected
+ * from the `x-country-code` header / phone / locale (defaults to Rwanda) and
+ * the FX table used to show the fare in RWF and the local currency.
+ */
+export async function getPaymentOptions(req: AuthRequest, res: Response) {
+  try {
+    const countries = await getPaymentCountries();
+
+    const requested = normalizeCountryCode(
+      (req.query.country as string) ||
+        req.header('x-country-code') ||
+        '',
+    );
+    const phone = (req.query.phone as string) || '';
+    const fromPhone = countryFromPhone(phone);
+    const fromLocale = countryFromLocale(req.header('accept-language'));
+
+    // The account's phone is the strongest signal (it is what pays); the app's
+    // locale/country hint comes next, then the request language.
+    const detected =
+      countries.find((country) => country.code === fromPhone) ||
+      countries.find((country) => country.code === requested) ||
+      countries.find((country) => country.code === fromLocale) ||
+      countries.find((country) => country.code === 'RWA') ||
+      countries[0];
+
+    return sendSuccess(res, {
+      detectedCountry: detected?.code || 'RWA',
+      countries,
+      rates: fxTable(),
+    });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
 // ── MoMo merchant-code payment review (system admin) ─────────────────────────
 // Payments made via the MoMo merchant code are NOT verified automatically —
 // they stay "pending" (paymentStatus: 'processing') until a system admin
@@ -2125,6 +2284,8 @@ export async function approveMomoPayment(req: AuthRequest, res: Response) {
       ticketError = 'Payment approved but ticket generation failed — it will be retried when the passenger opens the ticket.';
     }
 
+    await notifyAgentsBookingPaid(booking);
+
     emitToAgency(booking.agency._id.toString(), 'booking_status', {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
@@ -2183,6 +2344,8 @@ export async function rejectMomoPayment(req: AuthRequest, res: Response) {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
     });
+
+    await notifyAgentsBookingClosed(booking, 'rejected', booking.rejectionReason);
 
     if (booking.user) {
       emitToUser(booking.user.toString(), 'booking_status', {
@@ -2296,6 +2459,8 @@ export async function markFailedPaymentPaid(req: AuthRequest, res: Response) {
       console.error('Ticket generation failed after manual payment confirmation:', err?.message || err);
       ticketError = 'Payment confirmed but ticket generation failed — it will be retried when the ticket is opened.';
     }
+
+    await notifyAgentsBookingPaid(booking);
 
     const agencyId = (booking.agency as any)?._id?.toString?.() || booking.agency?.toString?.();
     if (agencyId) {
