@@ -36,7 +36,7 @@ docker_retry() {
   return 1
 }
 
-echo ">>> Docker Hub login check:"
+echo ">>> Registry login check:"
 docker info 2>&1 | grep -i 'Username\|Registry' || true
 
 echo ">>> Pre-pulling image directly with retry..."

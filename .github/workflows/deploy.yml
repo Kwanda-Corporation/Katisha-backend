@@ -1,5 +1,8 @@
-# CD: build, push to Docker Hub, and deploy to the VPS over SSH.
+# CD: build, push to GitHub Container Registry (GHCR), and deploy to the VPS over SSH.
 # Triggers: push to main, version tags (v*), or manual dispatch.
+#
+# No extra registry credentials are needed: the workflow authenticates to GHCR
+# with the automatically provided GITHUB_TOKEN (permissions.packages: write).
 #
 # Required GitHub repository secrets:
 #   PROD_ENV          — full contents of the production .env (base64), written
@@ -10,8 +13,6 @@
 # Optional secrets:
 #   SSH_PORT          — default 22
 #   DEPLOY_PATH       — directory on the server, default /opt/katisha
-#   DOCKERHUB_TOKEN  — Docker Hub personal access token for pushing images
-#   GHCR_USERNAME     — GitHub username owning that PAT
 name: Deploy
 
 on:
@@ -39,25 +40,25 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Compute image name (Docker Hub)
+      - name: Compute image name (GHCR)
         id: image
-        run: echo "name=docker.io/ashraftuyubahe001160/katisha-backend" >> "$GITHUB_OUTPUT"
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       - name: Compute full image reference
         id: full-image
         run: |
           if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
-            echo "image=docker.io/ashraftuyubahe001160/katisha-backend:${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_REF#refs/tags/}" >> "$GITHUB_OUTPUT"
           else
-            echo "image=docker.io/ashraftuyubahe001160/katisha-backend:latest" >> "$GITHUB_OUTPUT"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY,,}:latest" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Log in to Docker Hub
+      - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
-          registry: docker.io
-          username: ashraftuyubahe001160
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Extract image metadata
         id: meta
@@ -97,7 +98,7 @@ jobs:
           username: ${{ secrets.SSH_USERNAME }}
           password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
           source: "docker-compose.prod.yml,deploy.sh,seed-mongo.sh,katisha-db-export.json"
-          target: ${{ env.DEPLOY_PATH }}  
+          target: ${{ env.DEPLOY_PATH }}
 
       - name: Write .env.production and deploy
         uses: appleboy/ssh-action@v1.2.0
@@ -106,7 +107,7 @@ jobs:
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
           password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
-          envs: DOCKERHUB_TOKEN,GHCR_USERNAME,DEPLOY_PATH,BACKEND_IMAGE
+          envs: PROD_ENV,GHCR_USERNAME,GHCR_TOKEN,DEPLOY_PATH,BACKEND_IMAGE
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
@@ -120,14 +121,7 @@ jobs:
             echo ">>> BACKEND_IMAGE=$BACKEND_IMAGE"
             echo ">>> DOCKER_VERSION=$(docker --version)"
             echo ">>> COMPOSE_VERSION=$(docker compose version || echo 'compose plugin missing')"
-            echo ">>> GHCR_PAT length=${#DOCKERHUB_TOKEN}"
             echo "========================================="
-
-            echo ">>> Pre-login docker info:"
-            docker info 2>&1 | grep -i 'Username\|Registry\|Server' || true
-
-            echo ">>> Compose config dump:"
-            docker compose -f "docker-compose.prod.yml" config 2>&1 || true
 
             if [ -n "${PROD_ENV:-}" ]; then
               printf '%s' "$PROD_ENV" | base64 --decode > .env.production
@@ -137,24 +131,20 @@ jobs:
               echo ">>> No PROD_ENV provided"
             fi
 
-            # Authenticate to Docker Hub when the image is private (skip for public repos).
-            if [ -n "${DOCKERHUB_TOKEN:-}" ]; then
-              echo ">>> Attempting docker logout (clean slate)..."
-              echo "$DOCKERHUB_TOKEN" | docker logout docker.io || true
-              echo ">>> Attempting docker login with retry..."
+            # GHCR packages are private: the VPS must authenticate to pull them.
+            if [ -n "${GHCR_TOKEN:-}" ]; then
+              echo ">>> Logging in to ghcr.io as $GHCR_USERNAME"
               for i in 1 2 3; do
-                echo ">>> Docker login attempt $i/3"
-                if echo "$DOCKERHUB_TOKEN" | docker login docker.io -u "$GHCR_USERNAME" --password-stdin; then
-                  echo ">>> Docker Hub login succeeded on attempt $i"
+                echo ">>> GHCR login attempt $i/3"
+                if echo "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USERNAME" --password-stdin; then
+                  echo ">>> GHCR login succeeded on attempt $i"
                   break
                 fi
-                echo ">>> Docker login attempt $i failed, retrying in 15s..."
+                echo ">>> GHCR login attempt $i failed, retrying in 15s..."
                 sleep 15
               done
-              echo ">>> Post-login docker info:"
-              docker info 2>&1 | grep -i 'Username\|Registry\|Server' || true
             else
-              echo ">>> No DOCKERHUB_TOKEN provided, skipping docker login"
+              echo ">>> No GHCR_TOKEN provided, skipping registry login"
             fi
             echo "========================================="
             export BACKEND_IMAGE="${BACKEND_IMAGE}"
@@ -162,7 +152,7 @@ jobs:
             bash deploy.sh
         env:
           PROD_ENV: ${{ secrets.PROD_ENV }}
-          DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
-          GHCR_USERNAME: ${{ secrets.GHCR_USERNAME }}
+          GHCR_USERNAME: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_PATH: ${{ env.DEPLOY_PATH }}
           BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}

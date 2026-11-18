@@ -1,5 +1,6 @@
 # Production deployment stack — used on the VPS by the CD pipeline.
-# The image is built in CI and pushed to Docker Hub; this file only pulls & runs it.
+# The image is built in CI and pushed to GitHub Container Registry (GHCR); this
+# file only pulls & runs it.
 #
 # SECURITY: Mongo must NOT be published on 0.0.0.0:27017. An open unauthenticated
 # Mongo port previously led to a ransomware wipe (READ_ME_TO_RECOVER_YOUR_DATA).
@@ -51,7 +52,7 @@ services:
       MONGO_URI: "mongodb://${MONGO_ROOT_USER:-katisha}:${MONGO_ROOT_PASSWORD}@mongodb:27017/katisha?authSource=admin"
 
   api:
-    image: ${BACKEND_IMAGE:-docker.io/ashraftuyubahe001160/katisha-backend:latest}
+    image: ${BACKEND_IMAGE:-ghcr.io/ally-keyz/katisha-server:latest}
     container_name: katisha-api
     restart: unless-stopped
     ports:
