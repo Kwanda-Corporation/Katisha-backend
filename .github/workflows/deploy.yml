@@ -9,7 +9,8 @@
 #                       to .env.production on the server before `up -d`.
 #   SSH_HOST          — VPS hostname/IP
 #   SSH_USERNAME      — SSH user (must be able to run docker)
-#   SSH_PRIVATE_KEY   — *** UPDATED: Put your plain text password here ***
+#   SSH_PRIVATE_KEY   — OpenSSH private key (preferred) or plain password.
+#                       A private key is auto-detected and used as a key.
 # Optional secrets:
 #   SSH_PORT          — default 22
 #   DEPLOY_PATH       — directory on the server, default /opt/katisha
@@ -90,13 +91,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check deploy configuration
+        run: |
+          echo "SSH_HOST:        ${{ secrets.SSH_HOST != '' && 'set' || 'MISSING' }}"
+          echo "SSH_USERNAME:    ${{ secrets.SSH_USERNAME != '' && 'set' || 'MISSING' }}"
+          echo "SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY != '' && 'set' || 'MISSING' }}"
+          echo "auth method:     ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && 'private key' || 'password' }}"
+          echo "PROD_ENV:        ${{ secrets.PROD_ENV != '' && 'set' || 'MISSING' }}"
+
       - name: Upload compose file and deploy script
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
-          password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
+          # Accept either an OpenSSH private key or a plain password in the
+          # SSH_PRIVATE_KEY secret. A key is required on servers that disable
+          # password authentication (the usual hardening for a public VPS).
+          key: ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && secrets.SSH_PRIVATE_KEY || '' }}
+          password: ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && '' || secrets.SSH_PRIVATE_KEY }}
+          timeout: 60s
           source: "docker-compose.prod.yml,deploy.sh,seed-mongo.sh,katisha-db-export.json"
           target: ${{ env.DEPLOY_PATH }}
 
@@ -106,7 +120,10 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ env.SSH_PORT }}
           username: ${{ secrets.SSH_USERNAME }}
-          password: ${{ secrets.SSH_PRIVATE_KEY }}  # <-- Uses value as password
+          key: ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && secrets.SSH_PRIVATE_KEY || '' }}
+          password: ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && '' || secrets.SSH_PRIVATE_KEY }}
+          timeout: 60s
+          command_timeout: 15m
           envs: PROD_ENV,GHCR_USERNAME,GHCR_TOKEN,DEPLOY_PATH,BACKEND_IMAGE
           script: |
             set -euo pipefail
