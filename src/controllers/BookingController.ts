@@ -37,7 +37,7 @@ import { getPaymentCountries, findProviderOption } from '../services/PaymentOpti
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
-import { agencyFilterForAgent, agentsForBooking } from '../utils/agentVisibility';
+import { agencyFilterForAgent } from '../utils/agentVisibility';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
 import { notifyAgentsBookingPaid, notifyAgentsBookingClosed } from '../services/AgentNotifier';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
@@ -55,52 +55,6 @@ async function getPayoutConfig() {
 /** Round to 2 decimals for stored settlement figures. */
 function round2(value: number): number {
   return Math.round(value * 100) / 100;
-}
-
-/**
- * Sends an in-app notification for a new booking to the agents who should see
- * it: the booking agency's dedicated agent(s) if one exists, otherwise every
- * independent (agency-less) agent — so a new booking is never missed even when
- * the app is closed.
- */
-async function notifyAgents(booking: any, message: string) {
-  try {
-    const agencyId = booking.agency?._id || booking.agency;
-    if (!agencyId) return;
-
-    const agents = await agentsForBooking(agencyId);
-
-    for (const agent of agents) {
-      await Notification.create({
-        user: agent._id,
-        booking: booking._id,
-        type: 'booking_created',
-        title: 'New Booking',
-        message,
-        metadata: {
-          bookingId: booking._id,
-          referenceCode: booking.referenceCode,
-          travelDate: booking.travelDate,
-          travelTime: booking.travelTime,
-        },
-      });
-
-      // Live alert for an agent with the app open. The persisted Notification
-      // above still surfaces the booking after the event has been consumed.
-      emitToUser(agent._id.toString(), 'new_booking', {
-        bookingId: booking._id,
-        referenceCode: booking.referenceCode,
-        message,
-        origin: booking.origin,
-        destination: booking.destination,
-        travelDate: booking.travelDate,
-        travelTime: booking.travelTime,
-        seats: booking.seats,
-      });
-    }
-  } catch (err) {
-    console.warn('Agent new-booking notification failed:', err);
-  }
 }
 
 /** Human-readable payment channel for the receipt. */
@@ -567,15 +521,9 @@ export async function createBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Persist a notification for the agents who should see this booking (the
-    // agency's dedicated agent, or independent agents if none exists).
-    notifyAgents(
-      booking,
-      `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
-    );
-
-    // Already-paid bookings (free tickets / simulated payments) need the agent
-    // to issue and photograph the physical ticket right away.
+    // The agent is only alerted once the booking is PAID — an unpaid booking is
+    // not actionable. notifyAgentsBookingPaid covers the already-paid path below
+    // and every later payment-confirmation path (webhook, poller, admin).
     if (booking.paymentStatus === 'paid') {
       await notifyAgentsBookingPaid(booking);
     }
@@ -954,15 +902,9 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Persist a notification for the agents who should see this booking (the
-    // agency's dedicated agent, or independent agents if none exists).
-    notifyAgents(
-      booking,
-      `New booking ${referenceCode} from ${booking.passengerDetails?.[0]?.name || booking.guestName || 'a passenger'}. Route: ${origin} → ${destination}.`
-    );
-
-    // Already-paid bookings (free tickets / simulated payments) need the agent
-    // to issue and photograph the physical ticket right away.
+    // The agent is only alerted once the booking is PAID — an unpaid booking is
+    // not actionable. notifyAgentsBookingPaid covers the already-paid path below
+    // and every later payment-confirmation path (webhook, poller, admin).
     if (booking.paymentStatus === 'paid') {
       await notifyAgentsBookingPaid(booking);
     }
