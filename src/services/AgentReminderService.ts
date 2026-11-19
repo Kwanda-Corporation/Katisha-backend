@@ -39,6 +39,17 @@ async function remind(
   const agents = await agentsForBooking(agencyId);
   if (agents.length === 0) return;
 
+  // Once an agent has confirmed the booking, only that agent can upload the
+  // ticket photo (the booking is hidden from everybody else). Remind the owner
+  // alone so colleagues are not pinged about a booking they cannot open. An
+  // agency admin who claimed it through the dashboard is not in the agent list,
+  // in which case the agency's agents remain the fallback audience.
+  const ownerId = booking.agentSeenBy ? String(booking.agentSeenBy) : '';
+  const owned = ownerId
+    ? agents.filter((agent) => String(agent._id) === ownerId)
+    : [];
+  const audience = owned.length > 0 ? owned : agents;
+
   const reference = String(booking.referenceCode ?? '');
   const route =
     booking.origin && booking.destination
@@ -49,7 +60,7 @@ async function remind(
       ? `Booking ${reference}${route ? ` (${route})` : ''} has been waiting for over 24 hours. Confirm you have seen it.`
       : `Booking ${reference}${route ? ` (${route})` : ''} was seen over 24 hours ago but its ticket photo is still missing. Capture it now.`;
 
-  for (const agent of agents) {
+  for (const agent of audience) {
     const alreadySent = await Notification.exists({
       user: agent._id,
       booking: booking._id,
@@ -146,7 +157,7 @@ async function sweep(): Promise<void> {
         },
       ],
     })
-      .select('_id referenceCode origin destination travelDate travelTime agency createdAt paidAt agentSeen agentSeenAt')
+      .select('_id referenceCode origin destination travelDate travelTime agency createdAt paidAt agentSeen agentSeenAt agentSeenBy')
       .limit(100);
 
     for (const booking of noPhoto) {

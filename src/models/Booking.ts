@@ -213,6 +213,8 @@ const bookingSchema = new Schema<IBooking>(
 
 bookingSchema.index({ user: 1 });
 bookingSchema.index({ agency: 1, status: 1 });
+// Agent feed: hide bookings already claimed by another agent.
+bookingSchema.index({ agency: 1, agentSeen: 1, agentSeenBy: 1 });
 bookingSchema.index({ paymentStatus: 1 });
 bookingSchema.index({ payoutStatus: 1 });
 bookingSchema.index({ createdAt: -1 });

@@ -4,7 +4,7 @@ import Agency from '../models/Agency';
 import Route from '../models/Route';
 import User from '../models/User';
 import { sendSuccess, sendError } from '../utils/response';
-import { agencyFilterForAgent } from '../utils/agentVisibility';
+import { agencyFilterForAgent, agentClaimFilter } from '../utils/agentVisibility';
 import { AuthRequest } from '../middlewares/auth';
 
 export async function getAdminDashboard(req: AuthRequest, res: Response) {
@@ -115,7 +115,12 @@ export async function getAgentDashboard(req: AuthRequest, res: Response) {
     const agent = await User.findById(req.user!.userId).select('agency');
     if (!agent) return sendError(res, 'Agent not found', 404);
 
-    const routeFilter: any = await agencyFilterForAgent(agent);
+    // Hide bookings another agent has confirmed: on the dashboard they are
+    // shown as "confirmed" even though only their owner can move them on.
+    const routeFilter: any = {
+      ...(await agencyFilterForAgent(agent)),
+      $and: [agentClaimFilter(agent._id)],
+    };
 
     const today = new Date();
     today.setHours(0, 0, 0, 0);

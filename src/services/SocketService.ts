@@ -1,7 +1,8 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
+import User from '../models/User';
 import { verifyAccessToken } from '../utils/jwt';
-import { pushForUserEvent } from './PushService';
+import { pushForUserEvent, pushToAgencyAgents } from './PushService';
 
 let io: Server | null = null;
 
@@ -13,12 +14,30 @@ export function initSocket(httpServer: HttpServer) {
     },
   });
 
-  io.use((socket, next) => {
+  io.use(async (socket, next) => {
     const token = socket.handshake.auth?.token || socket.handshake.query?.token;
     if (!token) return next(new Error('Authentication required'));
     try {
       const decoded = verifyAccessToken(token as string);
-      (socket as any).user = decoded;
+      // The access token only carries the legacy `role`, not the agency. Read
+      // the account so agency-bound users (agents and admins) join their
+      // `agency:<id>` room — otherwise real-time booking events never reach
+      // them and every agency view had to poll.
+      const user = await User.findById(decoded.userId).select(
+        'role roles agency isActive',
+      );
+      if (!user || !user.isActive) {
+        return next(new Error('Invalid token'));
+      }
+      (socket as any).user = {
+        ...decoded,
+        role: user.role || decoded.role,
+        roles:
+          Array.isArray(user.roles) && user.roles.length > 0
+            ? user.roles
+            : [user.role],
+        agency: user.agency ? String(user.agency) : undefined,
+      };
       next();
     } catch {
       next(new Error('Invalid token'));
@@ -54,6 +73,12 @@ export function closeSocket() {
 
 export function emitToAgency(agencyId: string, event: string, data: any) {
   if (io) io.to(`agency:${agencyId}`).emit(event, data);
+  // The agency room only contains apps with an open socket. Mirror the
+  // actionable new-booking alert to FCM so agents still get it when the app is
+  // backgrounded or closed.
+  if (event === 'new_booking') {
+    void pushToAgencyAgents(agencyId, event, data);
+  }
 }
 
 export function emitToUser(userId: string, event: string, data: any) {

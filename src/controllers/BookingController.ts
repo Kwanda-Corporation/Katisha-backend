@@ -37,12 +37,41 @@ import { getPaymentCountries, findProviderOption } from '../services/PaymentOpti
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
-import { agencyFilterForAgent } from '../utils/agentVisibility';
+import {
+  agencyFilterForAgent,
+  agentClaimFilter,
+  agentsForBooking,
+} from '../utils/agentVisibility';
 import { emitToAgency, emitToUser, emitPaymentStatus } from '../services/SocketService';
 import { notifyAgentsBookingPaid, notifyAgentsBookingClosed } from '../services/AgentNotifier';
 import { uploadImage, uploadBuffer } from '../services/CloudinaryService';
 import path from 'path';
 import { env } from '../config/env';
+
+/**
+ * Agents that are not bound to an agency never join the `agency:<id>` socket
+ * room, so events sent there never reach them. This direct fan-out keeps their
+ * feeds live too; agency-bound agents are skipped because the room already
+ * delivered the event.
+ */
+async function emitToIndependentAgents(
+  agencyId: any,
+  event: string,
+  data: Record<string, unknown>,
+  exceptUserId?: any,
+): Promise<void> {
+  try {
+    const audience = await agentsForBooking(agencyId);
+    for (const agent of audience) {
+      if (agent.agency) continue;
+      if (exceptUserId && String(agent._id) === String(exceptUserId)) continue;
+      emitToUser(String(agent._id), event, data);
+    }
+  } catch (err) {
+    // Real-time delivery is best-effort and must never fail the request.
+    console.warn('Independent agent event fan-out failed:', err);
+  }
+}
 
 async function getPayoutConfig() {
   const phoneSetting = await SystemSetting.findOne({ key: 'system_payout_phone' });
@@ -517,6 +546,14 @@ export async function createBooking(req: AuthRequest, res: Response) {
     } else {
       emitToAgency(agencyId, 'new_booking', {
         booking: booking.toObject(),
+        // Flat copies of the identifiers keep the socket payload and the FCM
+        // push identical, so a foreground app does not show the same alert
+        // twice (the dedupe key is type + entity id) and the notification can
+        // deep-link straight to the booking.
+        bookingId: booking._id,
+        referenceCode,
+        origin,
+        destination,
         message: `New booking ${referenceCode} - ${totalAmount} RWF`,
       });
     }
@@ -898,6 +935,14 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     } else {
       emitToAgency(agencyId, 'new_booking', {
         booking: booking.toObject(),
+        // Flat copies of the identifiers keep the socket payload and the FCM
+        // push identical, so a foreground app does not show the same alert
+        // twice (the dedupe key is type + entity id) and the notification can
+        // deep-link straight to the booking.
+        bookingId: booking._id,
+        referenceCode,
+        origin,
+        destination,
         message: `New booking ${referenceCode} - ${totalAmount} RWF`,
       });
     }
@@ -1388,6 +1433,35 @@ export async function issueBooking(req: AuthRequest, res: Response) {
 }
 
 /**
+ * Atomically attributes an unclaimed booking to [agentId].
+ *
+ * Two agents can tap "Confirm" before either request finishes; a plain
+ * read-then-save would let both believe they own the booking. The conditional
+ * update makes the database pick exactly one winner. Returns the updated
+ * booking, or null when another agent claimed it first.
+ */
+async function claimBookingForAgent(bookingId: any, agentId: any) {
+  return Booking.findOneAndUpdate(
+    {
+      _id: bookingId,
+      $or: [
+        { agentSeen: { $ne: true } },
+        { agentSeenBy: { $exists: false } },
+        { agentSeenBy: null },
+      ],
+    },
+    {
+      $set: {
+        agentSeen: true,
+        agentSeenAt: new Date(),
+        agentSeenBy: agentId,
+      },
+    },
+    { new: true },
+  );
+}
+
+/**
  * Agent acknowledges they have seen a paid, confirmed booking. This does not
  * issue the ticket: the booking stays "confirmed" until the agent has printed /
  * collected the physical ticket, photographed it and marked it ready.
@@ -1408,18 +1482,53 @@ export async function markBookingSeen(req: AuthRequest, res: Response) {
       return sendError(res, 'This booking is no longer active', 400);
     }
 
-    if (!booking.agentSeen) {
-      booking.agentSeen = true;
-      booking.agentSeenAt = new Date();
-      booking.agentSeenBy = req.user!.userId as any;
-      await booking.save();
+    const actorId = req.user!.userId as any;
+    const claimedByAnotherAgent =
+      booking.agentSeen &&
+      booking.agentSeenBy != null &&
+      String(booking.agentSeenBy) !== String(actorId);
+
+    // A confirmed booking belongs to the agent who confirmed it: that agent
+    // uploads the physical-ticket photo. Other agents must not take it over.
+    // Agency admins may still act from the dashboard, so only block agents.
+    // `roles` is the authoritative list (an account can hold several roles).
+    if (claimedByAnotherAgent && req.user!.roles?.includes('agent')) {
+      return sendError(
+        res,
+        'Another agent has already confirmed this booking',
+        409,
+      );
     }
 
-    emitToAgency(booking.agency.toString(), 'booking_seen', {
+    if (!booking.agentSeen || !booking.agentSeenBy) {
+      const claimed = await claimBookingForAgent(booking._id, actorId);
+      if (!claimed) {
+        // Lost the race: another agent's confirmation landed first.
+        return sendError(
+          res,
+          'Another agent has already confirmed this booking',
+          409,
+        );
+      }
+      booking.agentSeen = claimed.agentSeen;
+      booking.agentSeenAt = claimed.agentSeenAt;
+      booking.agentSeenBy = claimed.agentSeenBy;
+    }
+
+    const seenPayload = {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
       agentSeenAt: booking.agentSeenAt,
-    });
+    };
+    emitToAgency(booking.agency.toString(), 'booking_seen', seenPayload);
+    // Independent agents can see this booking too but are not in the agency
+    // room; tell them so the now-claimed booking drops out of their feed.
+    await emitToIndependentAgents(
+      booking.agency,
+      'booking_seen',
+      seenPayload,
+      actorId,
+    );
 
     // Let the agency admin know the agent has picked up the booking.
     try {
@@ -1463,6 +1572,39 @@ export async function markBookingReady(req: AuthRequest, res: Response) {
       return sendError(res, 'This booking is not ready to be issued', 400);
     }
 
+    // Only the agent who confirmed the booking may upload its physical-ticket
+    // photo. Agency admins keep an override for dashboard use.
+    if (
+      req.user!.roles?.includes('agent') &&
+      booking.agentSeen &&
+      booking.agentSeenBy != null &&
+      String(booking.agentSeenBy) !== String(req.user!.userId)
+    ) {
+      return sendError(
+        res,
+        'This booking was confirmed by another agent',
+        403,
+      );
+    }
+
+    // Uploading straight away (without tapping "Confirm" first) also claims
+    // the booking, atomically, so a concurrent agent cannot take it over.
+    if (!booking.agentSeen || !booking.agentSeenBy) {
+      const claimed = await claimBookingForAgent(booking._id, req.user!.userId);
+      if (!claimed && req.user!.roles?.includes('agent')) {
+        return sendError(
+          res,
+          'This booking was confirmed by another agent',
+          403,
+        );
+      }
+      if (claimed) {
+        booking.agentSeen = claimed.agentSeen;
+        booking.agentSeenAt = claimed.agentSeenAt;
+        booking.agentSeenBy = claimed.agentSeenBy;
+      }
+    }
+
     const imagePath = path.resolve(env.uploadDir, 'tickets', req.file.filename);
     const proofUrl = await uploadImage(imagePath);
 
@@ -1471,11 +1613,6 @@ export async function markBookingReady(req: AuthRequest, res: Response) {
     booking.ticketProofUploadedAt = now;
     booking.readyAt = now;
     booking.readyBy = req.user!.userId as any;
-    if (!booking.agentSeen) {
-      booking.agentSeen = true;
-      booking.agentSeenAt = now;
-      booking.agentSeenBy = req.user!.userId as any;
-    }
     if (booking.status !== 'issued') {
       booking.status = 'issued';
       booking.issuedBy = req.user!.userId as any;
@@ -1487,11 +1624,18 @@ export async function markBookingReady(req: AuthRequest, res: Response) {
     // removed or the booking is viewed offline.
     await ensureBookingReceipt(booking);
 
-    emitToAgency(booking.agency.toString(), 'booking_ready', {
+    const readyPayload = {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
       ticketProofImage: proofUrl,
-    });
+    };
+    emitToAgency(booking.agency.toString(), 'booking_ready', readyPayload);
+    await emitToIndependentAgents(
+      booking.agency,
+      'booking_ready',
+      readyPayload,
+      req.user!.userId,
+    );
 
     if (booking.user) {
       emitToUser(booking.user.toString(), 'booking_status', {
@@ -1849,6 +1993,14 @@ export async function getAgentBookings(req: AuthRequest, res: Response) {
     if (!agent) return sendError(res, 'Agent not found', 404);
 
     const filter: any = await agencyFilterForAgent(agent);
+
+    // Hide bookings another agent has already confirmed (claimed). The agent
+    // who confirmed keeps seeing the booking and remains responsible for the
+    // physical-ticket photo.
+    filter.$and = [
+      ...(Array.isArray(filter.$and) ? filter.$and : []),
+      agentClaimFilter(agent._id),
+    ];
 
     if (req.query.status) filter.status = req.query.status;
 

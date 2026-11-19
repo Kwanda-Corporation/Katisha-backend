@@ -64,6 +64,11 @@ services:
       MONGODB_URI: "mongodb://${MONGO_ROOT_USER:-katisha}:${MONGO_ROOT_PASSWORD}@mongodb:27017/katisha?authSource=admin"
     volumes:
       - uploads:/app/uploads
+      # Firebase Admin service account, required for FCM push (agent alerts
+      # while the app is closed). Path matches FIREBASE_SERVICE_ACCOUNT_PATH in
+      # .env.production. Keep this file on the VPS only; never bake it into the
+      # image.
+      - ./katisha-c19f3-firebase-adminsdk-fbsvc-83e74ed959.json:/app/katisha-c19f3-firebase-adminsdk-fbsvc-83e74ed959.json:ro
     depends_on:
       mongodb:
         condition: service_healthy

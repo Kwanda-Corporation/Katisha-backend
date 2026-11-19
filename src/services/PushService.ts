@@ -10,6 +10,7 @@ import {
 import { getMessaging, type Messaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { env } from '../config/env';
 import User from '../models/User';
+import { agentsForBooking } from '../utils/agentVisibility';
 
 /**
  * Firebase Cloud Messaging fan-out.
@@ -32,10 +33,14 @@ type PushPayload = {
   data?: Record<string, unknown>;
 };
 
-/** Android channel created by the app (see notification_service_impl.dart). */
+/**
+ * Android channels created by the app (see notification_service_impl.dart).
+ * These IDs must match exactly, otherwise Android cannot resolve the channel
+ * and may drop the notification's sound/importance or fail to show it at all.
+ */
 const ANDROID_CHANNEL_ID = 'Katisha_booking_alerts_v2';
 /** Loud, pinned channel used for alerts the field agent must act on. */
-const ANDROID_AGENT_CHANNEL_ID = 'Katisha_agent_alerts_v1';
+const ANDROID_AGENT_CHANNEL_ID = 'Katisha_agent_alerts_v3';
 const ANDROID_ICON = 'ic_stat_katisha';
 const BRAND_COLOR = '#1D4ED8';
 
@@ -375,4 +380,30 @@ export function pushForUserEvent(userId: string, event: string, data: any): void
   const payload = buildPayload(event, data);
   if (!payload) return;
   void sendPushToUser(userId, payload);
+}
+
+/**
+ * Pushes an event to every agent who can see the given agency's bookings. Used
+ * for agency-room events (e.g. `new_booking`), which otherwise only reach apps
+ * that have an open socket. With FCM the phone is woken even when the app is
+ * backgrounded or closed.
+ */
+export async function pushToAgencyAgents(
+  agencyId: string,
+  event: string,
+  data: any,
+): Promise<void> {
+  if (!messaging || !agencyId) return;
+  const payload = buildPayload(event, data);
+  if (!payload) return;
+
+  try {
+    const agents = await agentsForBooking(agencyId);
+    await Promise.all(
+      agents.map((agent) => sendPushToUser(String(agent._id), payload)),
+    );
+  } catch (err) {
+    // Push must never break the request that triggered it.
+    console.warn('[Push] agency fan-out failed:', (err as Error).message);
+  }
 }

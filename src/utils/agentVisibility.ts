@@ -35,6 +35,26 @@ export async function agencyFilterForAgent(agent: {
 }
 
 /**
+ * Once an agent confirms "I have seen this booking", that agent owns the next
+ * step (issuing the physical ticket + uploading its photo). The booking must
+ * disappear from every other agent's feed so two agents never work on the same
+ * ticket.
+ *
+ * `agentSeenBy` records the claim. Rows flagged as seen before the field existed
+ * (no `agentSeenBy`) stay visible so no legacy booking gets orphaned.
+ */
+export function agentClaimFilter(agentId: any): Record<string, any> {
+  return {
+    $or: [
+      { agentSeen: { $ne: true } },
+      { agentSeenBy: { $exists: false } },
+      { agentSeenBy: null },
+      { agentSeenBy: agentId },
+    ],
+  };
+}
+
+/**
  * The agents to notify live about a booking: the booking agency's dedicated
  * agent(s) if any, otherwise every independent agent.
  */
@@ -43,7 +63,7 @@ export async function agentsForBooking(agencyId: any): Promise<any[]> {
 
   const dedicated = await User.find({
     $and: [AGENT_ROLE_MATCH, { agency: agencyId }],
-  }).select('_id');
+  }).select('_id agency');
 
   if (dedicated.length > 0) return dedicated;
 
@@ -52,5 +72,5 @@ export async function agentsForBooking(agencyId: any): Promise<any[]> {
       AGENT_ROLE_MATCH,
       { $or: [{ agency: null }, { agency: { $exists: false } }] },
     ],
-  }).select('_id');
+  }).select('_id agency');
 }
