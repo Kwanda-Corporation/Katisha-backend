@@ -1,4 +1,5 @@
 import { Response } from 'express';
+import { isValidObjectId } from 'mongoose';
 import Notification from '../models/Notification';
 import User from '../models/User';
 import { ANNOUNCEMENT_LANGUAGES, LocalizedText, missingLanguages, toLocalizedText } from '../models/Announcement';
@@ -17,6 +18,17 @@ function localizeNotification(notification: any, lang: string) {
     doc.message = messages?.[lang as keyof LocalizedText]?.trim() || messages?.en || doc.message;
   }
   return doc;
+}
+
+/** Adds the read-state aliases used by the older web and mobile clients. */
+function serializeNotification(notification: any, lang: string) {
+  const doc = localizeNotification(notification, lang);
+  return {
+    ...doc,
+    id: String(doc._id),
+    read: doc.isRead,
+    status: doc.isRead ? 'read' : 'unread',
+  };
 }
 
 export async function getNotifications(req: AuthRequest, res: Response) {
@@ -55,7 +67,7 @@ export async function getNotifications(req: AuthRequest, res: Response) {
     const unreadCount = await Notification.countDocuments({ ...filter, isRead: false });
 
     const lang = req.user?.language || 'en';
-    const localized = notifications.map((n) => localizeNotification(n, lang));
+    const localized = notifications.map((n) => serializeNotification(n, lang));
 
     return sendSuccess(res, { notifications: localized, unreadCount, total, page, limit, pages: Math.ceil(total / limit) });
   } catch (error: any) {
@@ -65,11 +77,45 @@ export async function getNotifications(req: AuthRequest, res: Response) {
 
 export async function markAsRead(req: AuthRequest, res: Response) {
   try {
-    await Notification.updateMany(
-      { user: req.user?.userId, isRead: false },
-      { isRead: true }
+    const filter = { user: req.user?.userId, isRead: false };
+    const result = await Notification.updateMany(filter, { isRead: true });
+    const unreadCount = await Notification.countDocuments({ user: req.user?.userId, isRead: false });
+    return sendSuccess(res, { modifiedCount: result.modifiedCount, unreadCount }, 'Notifications marked as read');
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/** Marks one notification as read (or unread); accepts the legacy status payloads. */
+export async function markNotificationAsRead(req: AuthRequest, res: Response) {
+  try {
+    const { id } = req.params;
+    if (!isValidObjectId(id)) return sendError(res, 'Invalid notification id', 400);
+
+    const requested = req.body?.status ?? req.body?.isRead ?? req.body?.read;
+    const isRead =
+      requested === undefined
+        ? true
+        : typeof requested === 'boolean'
+          ? requested
+          : ['read', 'true', '1'].includes(String(requested).toLowerCase());
+
+    const filter: any = { _id: id };
+    if (req.user?.role !== 'system_admin') {
+      filter.$or = [
+        { user: req.user?.userId },
+        { type: 'announcement', targetRole: { $in: [req.user?.role, 'all'] } },
+      ];
+    }
+
+    const notification = await Notification.findOneAndUpdate(filter, { isRead }, { new: true });
+    if (!notification) return sendError(res, 'Notification not found', 404);
+
+    return sendSuccess(
+      res,
+      serializeNotification(notification, req.user?.language || 'en'),
+      'Notification marked as read'
     );
-    return sendSuccess(res, null, 'Notifications marked as read');
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
