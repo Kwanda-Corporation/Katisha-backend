@@ -61,7 +61,16 @@ function sanitizeRequestBody(body: any): any {
 
 export function sanitizeReferenceCode(req: Request, res: Response, next: NextFunction) {
   const code = req.params.referenceCode;
-  if (code && !/^[A-Z0-9]{6,20}$/i.test(code)) {
+  // Booking references are generated as BOK-XXXX-XXXXXXXX (and legacy
+  // VKD-... codes), so hyphens are part of the canonical format. The old
+  // alphanumeric-only check rejected every real reference with HTTP 400,
+  // which left clients polling "processing" forever.
+  if (
+    code &&
+    (code.length < 6 ||
+      code.length > 32 ||
+      !/^[A-Z0-9]+(?:-[A-Z0-9]+)*$/i.test(code))
+  ) {
     return res.status(400).json({ success: false, message: 'Invalid reference code format' });
   }
   next();
