@@ -10,6 +10,7 @@ import {
   getPendingMomoPayments, approveMomoPayment, rejectMomoPayment,
   markFailedPaymentPaid,
 } from '../controllers/BookingController';
+import { getSystemBookings, downloadSystemBookingsReport } from '../controllers/AdminBookingsController';
 import { authenticate, authorize } from '../middlewares/auth';
 import { sanitizeReferenceCode, sanitizeIdParam } from '../middlewares/validate';
 import { uploadTicketImage } from '../middlewares/upload';
@@ -32,6 +33,11 @@ router.get('/verify/:referenceCode', sanitizeReferenceCode, verifyTicket);
 router.get('/taken-seats', getTakenSeats);
 
 router.get('/by-agency', authenticate, getBookingsByAgency);
+
+// System admin: all bookings with filters + PDF export. Declared before the
+// parameterized /:id routes so "admin" is never read as a booking id.
+router.get('/admin/all', authenticate, authorize('system_admin'), getSystemBookings);
+router.get('/admin/report.pdf', authenticate, authorize('system_admin'), downloadSystemBookingsReport);
 
 // Authenticated routes — specific BEFORE parameterized
 router.get('/', authenticate, getUserBookings);

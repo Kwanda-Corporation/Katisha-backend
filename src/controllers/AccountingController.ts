@@ -100,6 +100,7 @@ export async function getPayoutSummary(req: AuthRequest, res: Response) {
         method: b.method,
         payoutId: b.payoutId,
         status: b.status,
+        requestedByLabel: b.requestedByLabel,
         balanceBefore: b.balanceBefore,
         balanceAfter: b.balanceAfter,
         measuredFee:
@@ -109,6 +110,50 @@ export async function getPayoutSummary(req: AuthRequest, res: Response) {
         error: b.error,
         createdAt: b.createdAt,
       })),
+    });
+  } catch (error: any) {
+    return sendError(res, error.message, 500);
+  }
+}
+
+/** Paginated payout history for the accounting table (summary stays at 30 rows). */
+export async function getPayoutHistory(req: AuthRequest, res: Response) {
+  try {
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 10));
+    const skip = (page - 1) * limit;
+
+    const filter: any = {};
+    if (typeof req.query.status === 'string' && req.query.status) {
+      filter.status = req.query.status;
+    }
+
+    const [batches, total] = await Promise.all([
+      PayoutBatch.find(filter).sort({ createdAt: -1 }).skip(skip).limit(limit).lean(),
+      PayoutBatch.countDocuments(filter),
+    ]);
+
+    return sendSuccess(res, {
+      batches: batches.map((b) => ({
+        id: String(b._id),
+        batchId: b.batchId,
+        totalAmount: b.totalAmount,
+        bookingCount: b.bookingCount,
+        phoneNumber: b.phoneNumber,
+        method: b.method,
+        payoutId: b.payoutId,
+        status: b.status,
+        requestedByLabel: b.requestedByLabel,
+        balanceBefore: b.balanceBefore,
+        balanceAfter: b.balanceAfter,
+        measuredFee:
+          b.status === 'completed' && b.balanceBefore != null && b.balanceAfter != null
+            ? Math.max(0, b.balanceBefore - b.balanceAfter - b.totalAmount)
+            : undefined,
+        error: b.error,
+        createdAt: b.createdAt,
+      })),
+      pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
     });
   } catch (error: any) {
     return sendError(res, error.message, 500);

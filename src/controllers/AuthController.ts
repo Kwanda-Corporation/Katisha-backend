@@ -232,8 +232,9 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
       return sendError(res, 'Name, email, and role are required');
     }
 
-    if (!['agency_admin', 'agent', 'pickup_agent', 'promoter'].includes(role)) {
-      return sendError(res, 'Role must be agency_admin, agent, pickup_agent, or promoter');
+    const INVITABLE_ROLES = ['system_admin', 'agency_admin', 'agent', 'pickup_agent', 'promoter', 'user'];
+    if (!INVITABLE_ROLES.includes(role)) {
+      return sendError(res, `Role must be one of: ${INVITABLE_ROLES.join(', ')}`);
     }
 
     const existing = await User.findOne({ email: email.toLowerCase() });
@@ -247,21 +248,19 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     const tempUsername = `pending_${crypto.randomBytes(4).toString('hex')}`;
     const tempPassword = await bcrypt.hash(crypto.randomBytes(16).toString('hex'), 12);
 
+    // Agents are a distinct case: they can be platform-independent (no agency,
+    // routes assigned later) or bound to one agency. An agency admin can only
+    // create agents inside their own agency. System admins and normal users are
+    // always agency-less; 'promoter' is agency-less by design.
     let agency: string | undefined;
     if (role === 'agent') {
-      // Agents may be independent (no agency) or bound to a specific agency.
-      // An agency admin always binds agents to their own agency; a system admin
-      // can pass an `agencyId` to bind, or omit it to create an independent
-      // agent that covers agencies without a dedicated agent.
-      agency = req.user?.role === 'agency_admin'
-        ? req.user.agency
-        : (agencyId || undefined);
-    } else if (role === 'agency_admin') {
+      agency = req.user?.role === 'agency_admin' ? req.user.agency : (agencyId || undefined);
+    } else if (role === 'agency_admin' || role === 'pickup_agent') {
       agency = agencyId || req.user?.agency;
-    } else if (role === 'pickup_agent') {
-      agency = agencyId || req.user?.agency;
+      if (req.user?.role === 'system_admin' && !agency) {
+        return sendError(res, 'An agency is required for this role');
+      }
     }
-    // 'promoter' is agency-less by design.
 
     const user = await User.create({
       name,
@@ -277,16 +276,55 @@ export async function createUserWithInvite(req: AuthRequest, res: Response) {
     });
 
     const setupUrl = `${env.frontendUrl}/set-password?token=${setupToken}`;
-
-    await sendEmail(email, 'Set up your Katisha account', buildSetupEmail(name, setupUrl));
+    const emailSent = await sendEmail(email, 'Set up your Katisha account', buildSetupEmail(name, setupUrl));
 
     return sendSuccess(res, {
-      user: { id: user._id, name: user.name, email: user.email, role: user.role, roles: effectiveRoles(user) },
+      user: { id: user._id, name: user.name, email: user.email, role: user.role, roles: effectiveRoles(user), agency: agency || null },
       setupUrl,
       setupToken,
-    }, 'User created. Invitation will be sent to their email.', 201);
+      emailSent,
+      message: emailSent
+        ? 'Account created and setup email sent.'
+        : 'Account created, but the setup email could not be sent. Use the setup link below or resend it later.',
+    }, emailSent ? 'Account created' : 'Account created — email delivery failed', 201);
   } catch (error: any) {
     return sendError(res, error.message || 'Failed to create user', 500);
+  }
+}
+
+/** Regenerates an account-setup link and emails it again (admin only). */
+export async function resendSetupEmail(req: AuthRequest, res: Response) {
+  try {
+    const userId = req.body?.userId || req.params?.id;
+    if (!userId) return sendError(res, 'userId is required');
+
+    const user = await User.findById(userId);
+    if (!user) return sendError(res, 'User not found', 404);
+    if (user.isActive) return sendError(res, 'This account has already been set up');
+
+    if (req.user?.role === 'agency_admin' && user.agency?.toString() !== req.user.agency?.toString()) {
+      return sendError(res, 'Forbidden', 403);
+    }
+
+    const setupToken = crypto.randomBytes(32).toString('hex');
+    user.setupToken = setupToken;
+    user.setupTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
+    await user.save();
+
+    const setupUrl = `${env.frontendUrl}/set-password?token=${setupToken}`;
+    const emailSent = await sendEmail(
+      user.email || '',
+      'Set up your Katisha account',
+      buildSetupEmail(user.name, setupUrl),
+    );
+
+    return sendSuccess(
+      res,
+      { emailSent, setupUrl, setupToken },
+      emailSent ? 'Setup email resent.' : 'Email delivery failed. You can copy the setup link below.',
+    );
+  } catch (error: any) {
+    return sendError(res, error.message || 'Failed to resend setup email', 500);
   }
 }
 

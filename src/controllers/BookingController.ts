@@ -49,6 +49,21 @@ import path from 'path';
 import { env } from '../config/env';
 
 /**
+ * A client may supply its own booking reference. This lets the mobile app keep
+ * tracking a booking even when the create request times out after pawaPay has
+ * already pushed the "to pay" prompt. Only the canonical format is accepted and
+ * collisions fall back to a server-generated code, so this cannot be used to
+ * guess or overwrite somebody else's booking.
+ */
+async function resolveBookingReference(input: unknown): Promise<string> {
+  if (typeof input === 'string' && /^BOK-[A-Z0-9]{4}-[A-Z0-9]{8}$/.test(input)) {
+    const taken = await Booking.exists({ referenceCode: input });
+    if (!taken) return input;
+  }
+  return generateBookingRef();
+}
+
+/**
  * Agents that are not bound to an agency never join the `agency:<id>` socket
  * room, so events sent there never reach them. This direct fan-out keeps their
  * feeds live too; agency-bound agents are skipped because the room already
@@ -336,7 +351,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
     // Backend determines the ticket price — never trust the frontend
     const effectivePrice = getEffectiveTicketPrice(route, destination);
     const totalAmount = effectivePrice * seats;
-    const referenceCode = generateBookingRef();
+    const referenceCode = await resolveBookingReference(req.body?.referenceCode);
 
     // Deterministic quote: service fee = 7% of the ticket value, processing fee
     // covers BOTH the pawaPay deposit and payout fees, and the settlement check
@@ -744,7 +759,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     // Backend determines the ticket price — never trust the frontend
     const effectivePrice = getEffectiveTicketPrice(route, destination);
     const totalAmount = effectivePrice * seats;
-    const referenceCode = generateBookingRef();
+    const referenceCode = await resolveBookingReference(req.body?.referenceCode);
 
     const quote = ticketQuote({
       ticketPrice: totalAmount,

@@ -3,17 +3,70 @@ import User from '../models/User';
 import Route from '../models/Route';
 import { AuthRequest } from '../middlewares/auth';
 
+const SAFE_USER_FIELDS = '-password -refreshToken -resetPasswordToken -resetPasswordExpires -setupToken -setupTokenExpires';
+
+/** Escapes user input before using it in a Mongo regex (search must not be a query injection). */
+function regexEscape(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 export const getUsers = async (req: AuthRequest, res: Response) => {
   try {
-    const { role, agency } = req.query;
-    const filter: any = {};
-    if (role) filter.role = role;
-    if (agency) filter.agency = agency;
-    else if (req.user?.role === 'agency_admin') {
-      filter.agency = req.user.agency;
+    const { role, agency, search, status } = req.query;
+    const page = Math.max(1, parseInt(req.query.page as string) || 1);
+    const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 20));
+    const skip = (page - 1) * limit;
+
+    // Base filter excludes the role/status chips: role counts describe what is
+    // available under the current search, not just the current page.
+    const baseFilter: any = {};
+    if (agency) baseFilter.agency = agency;
+    else if (req.user?.role === 'agency_admin') baseFilter.agency = req.user.agency;
+
+    if (status === 'active') baseFilter.isActive = true;
+    else if (status === 'inactive' || status === 'suspended') baseFilter.isActive = false;
+
+    if (typeof search === 'string' && search.trim()) {
+      const expression = new RegExp(regexEscape(search.trim()), 'i');
+      baseFilter.$or = [
+        { name: expression },
+        { email: expression },
+        { username: expression },
+        { phone: expression },
+      ];
     }
-    const users = await User.find(filter).select('-password -refreshToken -resetPasswordToken -resetPasswordExpires -setupToken -setupTokenExpires');
-    return res.json({ success: true, data: { users } });
+
+    const filter: any = { ...baseFilter };
+    if (role) filter.role = role;
+
+    const [users, total, roleCounts] = await Promise.all([
+      User.find(filter)
+        .select(SAFE_USER_FIELDS)
+        .populate('agency', 'name')
+        .sort({ createdAt: -1 })
+        .skip(skip)
+        .limit(limit)
+        .lean(),
+      User.countDocuments(filter),
+      Promise.all(
+        ['system_admin', 'agency_admin', 'agent', 'pickup_agent', 'promoter', 'user'].map(async (r) => ({
+          role: r,
+          count: await User.countDocuments({ ...baseFilter, role: r }),
+        })),
+      ),
+    ]);
+
+    return res.json({
+      success: true,
+      data: {
+        users,
+        pagination: { page, limit, total, totalPages: Math.max(1, Math.ceil(total / limit)) },
+        roleCounts: roleCounts.reduce<Record<string, number>>((acc, item) => {
+          acc[item.role] = item.count;
+          return acc;
+        }, {}),
+      },
+    });
   } catch (error: any) {
     return res.status(500).json({ success: false, message: error.message });
   }

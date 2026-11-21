@@ -20,6 +20,23 @@ function localizeNotification(notification: any, lang: string) {
   return doc;
 }
 
+/**
+ * One scope for the list, the unread badge and "mark all read". Previously the
+ * badge counted every unread notification in the database for system admins,
+ * while the panel showed a different set and could only mark the admin's own
+ * notifications read — so the badge stayed at 99 with nothing unread on screen.
+ */
+function notificationScope(req: AuthRequest): any {
+  const role = req.user?.role;
+  const targets = [role, 'all'].filter(Boolean);
+  return {
+    $or: [
+      { user: req.user?.userId },
+      { type: 'announcement', targetRole: { $in: targets } },
+    ],
+  };
+}
+
 /** Adds the read-state aliases used by the older web and mobile clients. */
 function serializeNotification(notification: any, lang: string) {
   const doc = localizeNotification(notification, lang);
@@ -33,25 +50,7 @@ function serializeNotification(notification: any, lang: string) {
 
 export async function getNotifications(req: AuthRequest, res: Response) {
   try {
-    const filter: any = {};
-
-    if (req.user?.role !== 'system_admin') {
-      filter.user = req.user?.userId;
-    }
-
-    if (req.user?.role === 'agency_admin') {
-      filter.$or = [
-        { user: req.user?.userId },
-        { type: 'announcement', targetRole: 'agency_admin' },
-      ];
-    }
-
-    if (req.user?.role === 'agent') {
-      filter.$or = [
-        { user: req.user?.userId },
-        { type: 'announcement', targetRole: 'agent' },
-      ];
-    }
+    const filter = notificationScope(req);
 
     const page = Math.max(1, parseInt(req.query.page as string) || 1);
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit as string) || 50));
@@ -77,9 +76,9 @@ export async function getNotifications(req: AuthRequest, res: Response) {
 
 export async function markAsRead(req: AuthRequest, res: Response) {
   try {
-    const filter = { user: req.user?.userId, isRead: false };
+    const filter = { ...notificationScope(req), isRead: false };
     const result = await Notification.updateMany(filter, { isRead: true });
-    const unreadCount = await Notification.countDocuments({ user: req.user?.userId, isRead: false });
+    const unreadCount = await Notification.countDocuments({ ...notificationScope(req), isRead: false });
     return sendSuccess(res, { modifiedCount: result.modifiedCount, unreadCount }, 'Notifications marked as read');
   } catch (error: any) {
     return sendError(res, error.message, 500);
@@ -100,13 +99,7 @@ export async function markNotificationAsRead(req: AuthRequest, res: Response) {
           ? requested
           : ['read', 'true', '1'].includes(String(requested).toLowerCase());
 
-    const filter: any = { _id: id };
-    if (req.user?.role !== 'system_admin') {
-      filter.$or = [
-        { user: req.user?.userId },
-        { type: 'announcement', targetRole: { $in: [req.user?.role, 'all'] } },
-      ];
-    }
+    const filter: any = { _id: id, ...notificationScope(req) };
 
     const notification = await Notification.findOneAndUpdate(filter, { isRead }, { new: true });
     if (!notification) return sendError(res, 'Notification not found', 404);
