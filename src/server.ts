@@ -12,6 +12,7 @@ import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
 import { initPush } from './services/PushService';
 import { startPaymentOptionsRefresh } from './services/PaymentOptionsService';
+import { startExchangeRateRefresh } from './services/ExchangeRateService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
 import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './services/PayoutService';
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
@@ -123,6 +124,8 @@ async function start() {
   // Warm the pawaPay country/provider cache now and keep it warm for the life
   // of the process, so the payment sheet never waits on the external API.
   startPaymentOptionsRefresh();
+  // Keep the RWF→local-currency rates current so converted fares match reality.
+  startExchangeRateRefresh();
 
   startTicketCleanup();
   startPayoutReconciler();

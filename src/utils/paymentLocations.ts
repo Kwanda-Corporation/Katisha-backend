@@ -79,58 +79,17 @@ const ISO3_TO_ISO2: Record<string, string> = Object.fromEntries(
 );
 
 /**
- * Approximate conversion: how many units of the local currency equal 1 RWF.
- * Used to show (and charge) the price in the traveller's currency. Override any
- * entry with `FX_RWF_PER_<CURRENCY>` (e.g. FX_RWF_PER_KES=111) without a deploy.
+ * Currency conversion lives in `ExchangeRateService` so the rates used to
+ * charge a booking and the rates advertised to the app always come from the
+ * same (live, corrected) table. Re-exported here for existing importers.
  */
-const RWF_PER_UNIT: Record<string, number> = {
-  RWF: 1,
-  USD: 1450,
-  KES: 111,
-  UGX: 3.7,
-  TZS: 5.2,
-  ZMW: 530,
-  XAF: 222,
-  XOF: 222,
-  CDF: 5.1,
-  GHS: 950,
-  NGN: 9.5,
-  MWK: 8.4,
-  MZN: 22.7,
-  SLE: 63,
-  LRD: 7.5,
-  GMD: 21,
-  ETB: 11.5,
-  LSL: 80,
-  BIF: 0.5,
-  MGA: 0.32,
-  ZAR: 80,
-};
-
-/** RWF value of one unit of [currency]. */
-export function rwfPerUnit(currency: string): number {
-  const code = String(currency || '').toUpperCase();
-  const override = Number(process.env[`FX_RWF_PER_${code}`]);
-  if (Number.isFinite(override) && override > 0) return override;
-  return RWF_PER_UNIT[code] ?? 1;
-}
-
-/** Convert an RWF amount to [currency], rounded to the nearest whole unit. */
-export function convertFromRwf(amountRwf: number, currency: string): number {
-  const rwf = Number(amountRwf) || 0;
-  if (!rwf) return 0;
-  const rate = rwfPerUnit(currency);
-  return Math.max(1, Math.round(rwf / rate));
-}
-
-/** Every rate the app may need, as { CURRENCY: rwfPerUnit }. */
-export function fxTable(): Record<string, number> {
-  const codes = new Set(Object.keys(RWF_PER_UNIT));
-  for (const key of Object.keys(process.env)) {
-    if (key.startsWith('FX_RWF_PER_')) codes.add(key.slice('FX_RWF_PER_'.length));
-  }
-  return Object.fromEntries([...codes].map((code) => [code, rwfPerUnit(code)]));
-}
+export {
+  convertFromRwf,
+  fxTable,
+  refreshExchangeRates,
+  rwfPerUnit,
+  startExchangeRateRefresh,
+} from '../services/ExchangeRateService';
 
 export function iso2For(code: string): string {
   const iso3 = normalizeCountryCode(code);
