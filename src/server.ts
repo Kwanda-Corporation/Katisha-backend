@@ -10,7 +10,7 @@ import { connectDatabase } from './config/database';
 import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
-import { initPush } from './services/PushService';
+import { initPush, isPushReady } from './services/PushService';
 import { startPaymentOptionsRefresh } from './services/PaymentOptionsService';
 import { startExchangeRateRefresh } from './services/ExchangeRateService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
@@ -85,7 +85,14 @@ app.use('/api/', apiLimiter);
 app.use('/api', routes);
 
 app.get('/health', (_req, res) => {
-  res.json({ status: 'ok', timestamp: new Date().toISOString() });
+  // `push` makes a silently-disabled FCM setup visible from outside: a phone
+  // with no registered token looks identical to a working one until you check
+  // this. No secrets are exposed.
+  res.json({
+    status: 'ok',
+    push: isPushReady() ? 'ready' : 'disabled',
+    timestamp: new Date().toISOString(),
+  });
 });
 
 /**

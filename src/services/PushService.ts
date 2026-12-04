@@ -98,6 +98,11 @@ function loadServiceAccount(): ServiceAccount | null {
   return null;
 }
 
+/** True when firebase-admin initialized and pushes can be delivered. */
+export function isPushReady(): boolean {
+  return messaging !== null;
+}
+
 /** Initializes firebase-admin once, at boot. Safe to call more than once. */
 export function initPush(): void {
   if (messaging) return;

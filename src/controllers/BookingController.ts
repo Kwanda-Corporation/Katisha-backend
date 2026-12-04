@@ -574,25 +574,24 @@ export async function createBooking(req: AuthRequest, res: Response) {
       }
     }
 
-    if (booking.status === 'confirmed') {
-      emitToAgency(agencyId, 'booking_confirmed', {
-        booking: booking.toObject(),
-        message: `Booking confirmed ${referenceCode} - ${totalAmount} RWF`,
-      });
-    } else {
-      emitToAgency(agencyId, 'new_booking', {
-        booking: booking.toObject(),
-        // Flat copies of the identifiers keep the socket payload and the FCM
-        // push identical, so a foreground app does not show the same alert
-        // twice (the dedupe key is type + entity id) and the notification can
-        // deep-link straight to the booking.
-        bookingId: booking._id,
-        referenceCode,
-        origin,
-        destination,
-        message: `New booking ${referenceCode} - ${totalAmount} RWF`,
-      });
-    }
+    // `bookingData` always sets `status: 'confirmed'`, so the old
+    // `status === 'confirmed'` branch was always taken and `new_booking` was
+    // dead code. Agents therefore never received the live new-booking alert
+    // (and, because only `new_booking` is mirrored to FCM, no push either).
+    // Status changes keep their own `booking_confirmed` / `booking_status`
+    // events, so creation always broadcasts `new_booking`.
+    emitToAgency(agencyId, 'new_booking', {
+      booking: booking.toObject(),
+      // Flat copies of the identifiers keep the socket payload and the FCM
+      // push identical, so a foreground app does not show the same alert
+      // twice (the dedupe key is type + entity id) and the notification can
+      // deep-link straight to the booking.
+      bookingId: booking._id,
+      referenceCode,
+      origin,
+      destination,
+      message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+    });
 
     // The agent is only alerted once the booking is PAID — an unpaid booking is
     // not actionable. notifyAgentsBookingPaid covers the already-paid path below
@@ -982,25 +981,24 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       }
     }
 
-    if (booking.status === 'confirmed') {
-      emitToAgency(agencyId, 'booking_confirmed', {
-        booking: booking.toObject(),
-        message: `Booking confirmed ${referenceCode} - ${totalAmount} RWF`,
-      });
-    } else {
-      emitToAgency(agencyId, 'new_booking', {
-        booking: booking.toObject(),
-        // Flat copies of the identifiers keep the socket payload and the FCM
-        // push identical, so a foreground app does not show the same alert
-        // twice (the dedupe key is type + entity id) and the notification can
-        // deep-link straight to the booking.
-        bookingId: booking._id,
-        referenceCode,
-        origin,
-        destination,
-        message: `New booking ${referenceCode} - ${totalAmount} RWF`,
-      });
-    }
+    // `bookingData` always sets `status: 'confirmed'`, so the old
+    // `status === 'confirmed'` branch was always taken and `new_booking` was
+    // dead code. Agents therefore never received the live new-booking alert
+    // (and, because only `new_booking` is mirrored to FCM, no push either).
+    // Status changes keep their own `booking_confirmed` / `booking_status`
+    // events, so creation always broadcasts `new_booking`.
+    emitToAgency(agencyId, 'new_booking', {
+      booking: booking.toObject(),
+      // Flat copies of the identifiers keep the socket payload and the FCM
+      // push identical, so a foreground app does not show the same alert
+      // twice (the dedupe key is type + entity id) and the notification can
+      // deep-link straight to the booking.
+      bookingId: booking._id,
+      referenceCode,
+      origin,
+      destination,
+      message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+    });
 
     // The agent is only alerted once the booking is PAID — an unpaid booking is
     // not actionable. notifyAgentsBookingPaid covers the already-paid path below
