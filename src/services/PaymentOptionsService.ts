@@ -219,3 +219,21 @@ export async function findProviderOption(
   );
   return provider ? { country, provider } : null;
 }
+
+/**
+ * Finds the active provider for a brand family (e.g. `mom` / `airtel`).
+ * Used when the network is derived from the passenger's phone number instead of
+ * an explicit provider picked in the client.
+ */
+export async function findProviderByMethod(
+  countryCode: string,
+  method: string,
+): Promise<{ country: PaymentCountryOption; provider: PaymentProviderOption } | null> {
+  const country = await getCountryPaymentOption(countryCode);
+  if (!country) return null;
+  const wanted = String(method || '').trim().toLowerCase();
+  const provider = country.providers.find(
+    (option) => String(option.method || '').toLowerCase() === wanted,
+  );
+  return provider ? { country, provider } : null;
+}

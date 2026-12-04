@@ -33,7 +33,8 @@ import {
   normalizePhoneForCountry,
   rwfPerUnit,
 } from '../utils/paymentLocations';
-import { getPaymentCountries, findProviderOption } from '../services/PaymentOptionsService';
+import { getPaymentCountries, findProviderOption, findProviderByMethod } from '../services/PaymentOptionsService';
+import { detectPaymentNetwork, paymentMethodForNetwork } from '../utils/paymentNetwork';
 import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
@@ -281,7 +282,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
 
     // Resolve the selected country/provider against pawaPay's active options.
     const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
-    const providerSelection = paymentProvider
+    let providerSelection = paymentProvider
       ? await findProviderOption(requestedCountry, paymentProvider)
       : null;
     if (paymentProvider && !providerSelection) {
@@ -291,11 +292,31 @@ export async function createBooking(req: AuthRequest, res: Response) {
         400,
       );
     }
+
+    // The network encoded in the paying phone number is authoritative. This
+    // corrects a stale/default client selection (e.g. MTN while the passenger
+    // entered an Airtel number) before the deposit is initiated.
+    const detectedNetwork = detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry);
+    if (detectedNetwork) {
+      const detectedMethod = paymentMethodForNetwork(detectedNetwork);
+      const currentMethod = String(providerSelection?.provider.method || paymentMethod || '').toLowerCase();
+      const canUseDetected =
+        !providerSelection || currentMethod === 'mom' || currentMethod === 'airtel';
+      if (canUseDetected && (!providerSelection || currentMethod !== detectedMethod)) {
+        const matchingProvider = await findProviderByMethod(
+          providerSelection?.country.code || requestedCountry,
+          detectedMethod,
+        );
+        if (matchingProvider) providerSelection = matchingProvider;
+      }
+    }
+
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
     const phonePrefix = providerSelection?.country.prefix || '250';
     const resolvedProvider = providerSelection?.provider.provider;
-    const resolvedMethod = providerSelection?.provider.method || paymentMethod;
+    const resolvedMethod = providerSelection?.provider.method
+      || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod);
 
     // Fetch authenticated user's profile for ticket data
     const userProfile = await User.findById(req.user.userId).select('name phone');
@@ -669,7 +690,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     // Resolve the selected country/provider against pawaPay's active options.
     // Old clients that do not send a country keep the Rwandan defaults.
     const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
-    const providerSelection = paymentProvider
+    let providerSelection = paymentProvider
       ? await findProviderOption(requestedCountry, paymentProvider)
       : null;
     if (paymentProvider && !providerSelection) {
@@ -679,11 +700,30 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         400,
       );
     }
+
+    // Same phone-prefix guard as the registered flow: never charge an Airtel
+    // number through MTN (or vice versa) because a client defaulted to it.
+    const detectedNetwork = detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry);
+    if (detectedNetwork) {
+      const detectedMethod = paymentMethodForNetwork(detectedNetwork);
+      const currentMethod = String(providerSelection?.provider.method || paymentMethod || '').toLowerCase();
+      const canUseDetected =
+        !providerSelection || currentMethod === 'mom' || currentMethod === 'airtel';
+      if (canUseDetected && (!providerSelection || currentMethod !== detectedMethod)) {
+        const matchingProvider = await findProviderByMethod(
+          providerSelection?.country.code || requestedCountry,
+          detectedMethod,
+        );
+        if (matchingProvider) providerSelection = matchingProvider;
+      }
+    }
+
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
     const phonePrefix = providerSelection?.country.prefix || '250';
     const resolvedProvider = providerSelection?.provider.provider;
-    const resolvedMethod = providerSelection?.provider.method || paymentMethod;
+    const resolvedMethod = providerSelection?.provider.method
+      || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod);
 
     const route = await Route.findById(routeId);
     if (!route) return sendError(res, 'Route not found', 404);
