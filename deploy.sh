@@ -64,14 +64,21 @@ else
 fi
 
 echo ">>> Recreating services (never use 'down -v' — that deletes DB data)"
-# Only recreate api (and seed deps); keep mongodb volume/bind mount intact.
-docker compose -f "$COMPOSE_FILE" up -d
+# Force-recreate only the api so changes to .env.production (for example the
+# Firebase service-account path) and re-written bind-mounted files are always
+# picked up, even when the image digest is unchanged (e.g. a CI-only commit).
+# Mongodb is selected implicitly as a dependency but is never recreated, so its
+# bind-mounted data stays intact.
+docker compose -f "$COMPOSE_FILE" up -d --force-recreate api
 
 echo ">>> Waiting for API health"
 for i in $(seq 1 30); do
   # Bypasses the config-file exec bug by checking the container directly via its docker container name
-  if docker exec $(docker compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health >/dev/null 2>&1; then
-    echo ">>> API is healthy"
+  health="$(docker exec $(docker compose -f "$COMPOSE_FILE" ps -q api) wget -qO- http://127.0.0.1:5001/health 2>/dev/null || true)"
+  if [ -n "$health" ]; then
+    # Includes push:"ready"|"disabled" so a missing Firebase secret is obvious
+    # in the deploy log instead of silently dropping background alerts.
+    echo ">>> API is healthy: $health"
     docker compose -f "$COMPOSE_FILE" ps
     docker image prune -f || true
     echo ">>> Deploy finished"
