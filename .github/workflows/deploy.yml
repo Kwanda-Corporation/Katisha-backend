@@ -12,6 +12,10 @@
 # Optional secrets:
 #   SSH_PORT          — default 22
 #   DEPLOY_PATH       — directory on the server, default /opt/katisha
+#   FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 — base64 of the Firebase Admin
+#                       service-account JSON. When set, the deploy writes it to
+#                       $DEPLOY_PATH so FCM push works. Without it, push stays
+#                       disabled unless the file is already on the VPS.
 #
 # NOTE: .env.production is NOT overwritten by this workflow. The VPS keeps its
 # own file at $DEPLOY_PATH/.env.production (deploy.sh merges server-local
@@ -125,7 +129,7 @@ jobs:
           password: ${{ contains(secrets.SSH_PRIVATE_KEY, 'PRIVATE KEY') && '' || secrets.SSH_PRIVATE_KEY }}
           timeout: 60s
           command_timeout: 15m
-          envs: GHCR_USERNAME,GHCR_TOKEN,DEPLOY_PATH,BACKEND_IMAGE
+          envs: GHCR_USERNAME,GHCR_TOKEN,DEPLOY_PATH,BACKEND_IMAGE,FIREBASE_SERVICE_ACCOUNT_JSON_BASE64
           script: |
             set -euo pipefail
             cd "$DEPLOY_PATH"
@@ -147,6 +151,36 @@ jobs:
               chmod 600 .env.production || true
             else
               echo ">>> WARNING: .env.production is missing on the server"
+            fi
+
+            # Provision the Firebase Admin service account required for FCM push.
+            # The JSON is gitignored, so it is shipped from the base64 repo secret
+            # on every deploy. This also makes key rotation a matter of updating
+            # the secret and redeploying.
+            FIREBASE_SA_FILE="katisha-c19f3-firebase-adminsdk-fbsvc-83e74ed959.json"
+            if [ -n "${FIREBASE_SERVICE_ACCOUNT_JSON_BASE64:-}" ]; then
+              tmp_sa="$(mktemp)"
+              if printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON_BASE64" | base64 -d > "$tmp_sa" 2>/dev/null \
+                 && grep -q '"private_key"' "$tmp_sa"; then
+                mv "$tmp_sa" "$FIREBASE_SA_FILE"
+                # The api container runs as the non-root `node` user, so the
+                # bind-mounted file must be world-readable.
+                chmod 644 "$FIREBASE_SA_FILE"
+                echo ">>> Wrote Firebase service account ($FIREBASE_SA_FILE)"
+              else
+                rm -f "$tmp_sa"
+                echo ">>> WARNING: FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 is not a valid service account; leaving any existing file untouched"
+              fi
+            else
+              echo ">>> WARNING: FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 not set; push stays disabled unless $FIREBASE_SA_FILE already exists"
+            fi
+
+            # Tell the API where the bind-mounted service account lives. The
+            # path resolves to /app/$FIREBASE_SA_FILE inside the container.
+            if [ -f .env.production ] && ! grep -q '^FIREBASE_SERVICE_ACCOUNT_PATH=' .env.production; then
+              echo "FIREBASE_SERVICE_ACCOUNT_PATH=./$FIREBASE_SA_FILE" >> .env.production
+              chmod 600 .env.production || true
+              echo ">>> Added FIREBASE_SERVICE_ACCOUNT_PATH to .env.production"
             fi
 
             # GHCR packages are private: the VPS must authenticate to pull them.
@@ -173,3 +207,4 @@ jobs:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_PATH: ${{ env.DEPLOY_PATH }}
           BACKEND_IMAGE: ${{ env.BACKEND_IMAGE }}
+          FIREBASE_SERVICE_ACCOUNT_JSON_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 }}
