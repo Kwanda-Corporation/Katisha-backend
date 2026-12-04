@@ -159,14 +159,25 @@ jobs:
             # the secret and redeploying.
             FIREBASE_SA_FILE="katisha-c19f3-firebase-adminsdk-fbsvc-83e74ed959.json"
             if [ -n "${FIREBASE_SERVICE_ACCOUNT_JSON_BASE64:-}" ]; then
-              tmp_sa="$(mktemp)"
+              # Decode next to the destination (same filesystem, atomic move).
+              tmp_sa=".firebase-sa.tmp.$$"
               if printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON_BASE64" | base64 -d > "$tmp_sa" 2>/dev/null \
                  && grep -q '"private_key"' "$tmp_sa"; then
-                mv "$tmp_sa" "$FIREBASE_SA_FILE"
-                # The api container runs as the non-root `node` user, so the
-                # bind-mounted file must be world-readable.
-                chmod 644 "$FIREBASE_SA_FILE"
-                echo ">>> Wrote Firebase service account ($FIREBASE_SA_FILE)"
+                # Docker creates an empty directory when a bind-mount source is
+                # missing, so an earlier deploy may have left one here.
+                if [ -d "$FIREBASE_SA_FILE" ]; then
+                  rmdir "$FIREBASE_SA_FILE" 2>/dev/null || true
+                fi
+                if [ ! -d "$FIREBASE_SA_FILE" ]; then
+                  mv "$tmp_sa" "$FIREBASE_SA_FILE"
+                  # The api container runs as the non-root `node` user, so the
+                  # bind-mounted file must be world-readable.
+                  chmod 644 "$FIREBASE_SA_FILE"
+                  echo ">>> Wrote Firebase service account ($FIREBASE_SA_FILE)"
+                else
+                  rm -f "$tmp_sa"
+                  echo ">>> WARNING: $FIREBASE_SA_FILE is a non-empty directory; cannot provision"
+                fi
               else
                 rm -f "$tmp_sa"
                 echo ">>> WARNING: FIREBASE_SERVICE_ACCOUNT_JSON_BASE64 is not a valid service account; leaving any existing file untouched"
@@ -177,7 +188,7 @@ jobs:
 
             # Tell the API where the bind-mounted service account lives. The
             # path resolves to /app/$FIREBASE_SA_FILE inside the container.
-            if [ -f .env.production ] && ! grep -q '^FIREBASE_SERVICE_ACCOUNT_PATH=' .env.production; then
+            if [ -f "$FIREBASE_SA_FILE" ] && [ -f .env.production ] && ! grep -q '^FIREBASE_SERVICE_ACCOUNT_PATH=' .env.production; then
               echo "FIREBASE_SERVICE_ACCOUNT_PATH=./$FIREBASE_SA_FILE" >> .env.production
               chmod 600 .env.production || true
               echo ">>> Added FIREBASE_SERVICE_ACCOUNT_PATH to .env.production"
