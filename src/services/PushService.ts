@@ -49,6 +49,13 @@ const ACTION_REQUIRED_TYPES = new Set(['new_booking', 'booking_paid', 'agent_rem
 
 let messaging: Messaging | null = null;
 
+/**
+ * Human-readable reason push is unavailable. Surfaced by `/health` so a
+ * production deployment with a missing service account is obvious instead of
+ * silently dropping every alert. Contains no secret material.
+ */
+let pushDisabledReason = 'not initialized';
+
 /** Parses a service account from env vars, tolerating escaped newlines/base64. */
 function loadServiceAccount(): ServiceAccount | null {
   const inline = env.firebase.serviceAccountJson?.trim();
@@ -64,6 +71,7 @@ function loadServiceAccount(): ServiceAccount | null {
       }
       return parsed;
     } catch (err) {
+      pushDisabledReason = 'FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed';
       console.error('[Push] FIREBASE_SERVICE_ACCOUNT_JSON could not be parsed:', (err as Error).message);
       return null;
     }
@@ -79,6 +87,7 @@ function loadServiceAccount(): ServiceAccount | null {
       : path.resolve(__dirname, '../../', configuredFile);
     try {
       if (!fs.existsSync(file)) {
+        pushDisabledReason = 'service account file not found';
         console.warn(`[Push] Service account file not found: ${file}`);
         return null;
       }
@@ -90,6 +99,7 @@ function loadServiceAccount(): ServiceAccount | null {
       }
       return parsed;
     } catch (err) {
+      pushDisabledReason = 'service account file could not be read';
       console.error('[Push] Service account file could not be read:', (err as Error).message);
       return null;
     }
@@ -103,6 +113,11 @@ export function isPushReady(): boolean {
   return messaging !== null;
 }
 
+/** Why push is disabled, or an empty string when it is ready. */
+export function getPushDisabledReason(): string {
+  return messaging !== null ? '' : pushDisabledReason;
+}
+
 /** Initializes firebase-admin once, at boot. Safe to call more than once. */
 export function initPush(): void {
   if (messaging) return;
@@ -111,8 +126,12 @@ export function initPush(): void {
   const useAdc = process.env.FIREBASE_USE_ADC === 'true';
 
   if (!serviceAccount && !useAdc) {
+    if (pushDisabledReason === 'not initialized') {
+      pushDisabledReason = 'firebase credentials not configured';
+    }
     console.warn(
       '[Push] Firebase credentials are not configured - device push is disabled. ' +
+        `(${pushDisabledReason}) ` +
         'Set FIREBASE_SERVICE_ACCOUNT_PATH (or FIREBASE_SERVICE_ACCOUNT_JSON) to enable it.',
     );
     return;
@@ -126,8 +145,10 @@ export function initPush(): void {
       });
     }
     messaging = getMessaging();
+    pushDisabledReason = '';
     console.log('[Push] Firebase Cloud Messaging ready');
   } catch (err) {
+    pushDisabledReason = `initialization failed: ${(err as Error).message}`;
     console.error('[Push] Initialization failed:', (err as Error).message);
     messaging = null;
   }

@@ -10,7 +10,7 @@ import { connectDatabase } from './config/database';
 import routes from './routes';
 import { initSocket, closeSocket } from './services/SocketService';
 import { initCloudinary } from './services/CloudinaryService';
-import { initPush, isPushReady } from './services/PushService';
+import { initPush, isPushReady, getPushDisabledReason } from './services/PushService';
 import { startPaymentOptionsRefresh } from './services/PaymentOptionsService';
 import { startExchangeRateRefresh } from './services/ExchangeRateService';
 import { startTicketCleanup, stopTicketCleanup } from './services/TicketCleanupService';
@@ -87,10 +87,12 @@ app.use('/api', routes);
 app.get('/health', (_req, res) => {
   // `push` makes a silently-disabled FCM setup visible from outside: a phone
   // with no registered token looks identical to a working one until you check
-  // this. No secrets are exposed.
+  // this. `pushDetail` names the missing config without exposing any secret.
+  const pushReady = isPushReady();
   res.json({
     status: 'ok',
-    push: isPushReady() ? 'ready' : 'disabled',
+    push: pushReady ? 'ready' : 'disabled',
+    ...(pushReady ? {} : { pushDetail: getPushDisabledReason() }),
     timestamp: new Date().toISOString(),
   });
 });
