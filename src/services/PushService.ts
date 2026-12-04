@@ -87,8 +87,23 @@ function loadServiceAccount(): ServiceAccount | null {
       : path.resolve(__dirname, '../../', configuredFile);
     try {
       if (!fs.existsSync(file)) {
-        pushDisabledReason = 'service account file not found';
+        pushDisabledReason = `service account file not found: ${file}`;
         console.warn(`[Push] Service account file not found: ${file}`);
+        return null;
+      }
+      // A Docker bind mount whose source is missing is created as a directory.
+      // Reading it throws EISDIR, which looks like a generic read failure; call
+      // it out explicitly so `/health` points at the real cause.
+      if (fs.statSync(file).isDirectory()) {
+        pushDisabledReason = `service account path is a directory (Docker bind-mount placeholder): ${file}`;
+        console.warn(`[Push] Service account path is a directory: ${file}`);
+        return null;
+      }
+      try {
+        fs.accessSync(file, fs.constants.R_OK);
+      } catch {
+        pushDisabledReason = `service account file is not readable by the API user: ${file}`;
+        console.warn(`[Push] Service account file is not readable: ${file}`);
         return null;
       }
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as ServiceAccount & {
@@ -99,7 +114,7 @@ function loadServiceAccount(): ServiceAccount | null {
       }
       return parsed;
     } catch (err) {
-      pushDisabledReason = 'service account file could not be read';
+      pushDisabledReason = `service account file could not be read: ${(err as Error).message}`;
       console.error('[Push] Service account file could not be read:', (err as Error).message);
       return null;
     }

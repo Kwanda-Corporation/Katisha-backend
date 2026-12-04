@@ -164,8 +164,13 @@ jobs:
               if printf '%s' "$FIREBASE_SERVICE_ACCOUNT_JSON_BASE64" | base64 -d > "$tmp_sa" 2>/dev/null \
                  && grep -q '"private_key"' "$tmp_sa"; then
                 # Docker creates an empty directory when a bind-mount source is
-                # missing, so an earlier deploy may have left one here.
+                # missing. An earlier version of this script could also have
+                # moved the JSON *inside* that directory, so clear both shapes
+                # before writing the real file.
                 if [ -d "$FIREBASE_SA_FILE" ]; then
+                  echo ">>> Cleaning Docker-created directory at $FIREBASE_SA_FILE"
+                  nested="$FIREBASE_SA_FILE/$FIREBASE_SA_FILE"
+                  if [ -f "$nested" ]; then rm -f "$nested"; fi
                   rmdir "$FIREBASE_SA_FILE" 2>/dev/null || true
                 fi
                 if [ ! -d "$FIREBASE_SA_FILE" ]; then
@@ -176,7 +181,8 @@ jobs:
                   echo ">>> Wrote Firebase service account ($FIREBASE_SA_FILE)"
                 else
                   rm -f "$tmp_sa"
-                  echo ">>> WARNING: $FIREBASE_SA_FILE is a non-empty directory; cannot provision"
+                  echo ">>> ERROR: $FIREBASE_SA_FILE is a non-empty directory; cannot provision push"
+                  ls -la "$FIREBASE_SA_FILE" || true
                 fi
               else
                 rm -f "$tmp_sa"
