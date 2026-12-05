@@ -26,6 +26,14 @@ export interface IAgency extends Document {
   accountName: string;
   status: 'active' | 'inactive';
   featured: boolean;
+  /** Curated reputation display, maintained from the admin dashboard. */
+  rating: number;
+  reviewCount: number;
+  /** Onboard comfort tags (wifi, charging, water, …). Free-form keys so new
+   *  amenities can be added from the UI without another migration. */
+  amenities: string[];
+  /** Draws a golden border around the agency on the public site. */
+  highlighted: boolean;
   createdBy: mongoose.Types.ObjectId;
   busLayout?: IBusLayout;
   blockedDates: Date[];
@@ -51,6 +59,10 @@ const agencySchema = new Schema<IAgency>(
     accountName: { type: String, required: true },
     status: { type: String, enum: ['active', 'inactive'], default: 'active' },
     featured: { type: Boolean, default: false },
+    rating: { type: Number, default: 0, min: 0, max: 5 },
+    reviewCount: { type: Number, default: 0, min: 0 },
+    amenities: [{ type: String, trim: true }],
+    highlighted: { type: Boolean, default: false },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     busLayout: {
       enabled: { type: Boolean, default: false },
