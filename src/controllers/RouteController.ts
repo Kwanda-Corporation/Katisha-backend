@@ -164,7 +164,7 @@ export async function searchRoutes(req: AuthRequest, res: Response) {
 
     if (type) filter.type = type;
 
-    const routes = await Route.find(filter).populate('agency', 'name logo email phone provinces featured rating reviewCount amenities highlighted').sort({ price: 1 });
+    const routes = await Route.find(filter).populate('agency', 'name logo email phone provinces featured rating reviewCount priceNote amenities highlighted').sort({ price: 1 });
 
     const result = routes.map(route => ({
       ...route.toObject(),

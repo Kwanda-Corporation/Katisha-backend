@@ -29,6 +29,8 @@ export interface IAgency extends Document {
   /** Curated reputation display, maintained from the admin dashboard. */
   rating: number;
   reviewCount: number;
+  /** Free-text note shown under the price in the booking agency picker. */
+  priceNote: string;
   /** Onboard comfort tags (wifi, charging, water, …). Free-form keys so new
    *  amenities can be added from the UI without another migration. */
   amenities: string[];
@@ -61,6 +63,7 @@ const agencySchema = new Schema<IAgency>(
     featured: { type: Boolean, default: false },
     rating: { type: Number, default: 0, min: 0, max: 5 },
     reviewCount: { type: Number, default: 0, min: 0 },
+    priceNote: { type: String, trim: true, default: '' },
     amenities: [{ type: String, trim: true }],
     highlighted: { type: Boolean, default: false },
     createdBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },

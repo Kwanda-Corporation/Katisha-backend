@@ -58,7 +58,7 @@ export async function getAgency(req: AuthRequest, res: Response) {
 
 export async function updateAgency(req: AuthRequest, res: Response) {
   try {
-    const allowedFields = ['name', 'email', 'phone', 'address', 'provinces', 'accountNumber', 'accountType', 'accountName', 'logo', 'workingHours', 'busLayout', 'isActive', 'blockedDates', 'status', 'featured', 'rating', 'reviewCount', 'amenities', 'highlighted'];
+    const allowedFields = ['name', 'email', 'phone', 'address', 'provinces', 'accountNumber', 'accountType', 'accountName', 'logo', 'workingHours', 'busLayout', 'isActive', 'blockedDates', 'status', 'featured', 'rating', 'reviewCount', 'priceNote', 'amenities', 'highlighted'];
     const updates: Record<string, any> = {};
     for (const key of allowedFields) {
       if (req.body[key] !== undefined) updates[key] = req.body[key];
@@ -72,6 +72,11 @@ export async function updateAgency(req: AuthRequest, res: Response) {
     if (updates.reviewCount !== undefined) {
       const value = Number(updates.reviewCount);
       updates.reviewCount = Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0;
+    }
+    if (updates.priceNote !== undefined) {
+      updates.priceNote = typeof updates.priceNote === 'string'
+        ? updates.priceNote.trim().slice(0, 120)
+        : '';
     }
     if (updates.amenities !== undefined) {
       updates.amenities = Array.isArray(updates.amenities)
@@ -119,7 +124,7 @@ export async function getAgencyStats(req: AuthRequest, res: Response) {
 
 export async function getPublicAgencies(req: AuthRequest, res: Response) {
   try {
-    const agencies = await Agency.find({ status: 'active' }).select('name email phone address logo provinces workingHours featured rating reviewCount amenities highlighted').sort({ highlighted: -1, featured: -1, name: 1 });
+    const agencies = await Agency.find({ status: 'active' }).select('name email phone address logo provinces workingHours featured rating reviewCount priceNote amenities highlighted').sort({ highlighted: -1, featured: -1, name: 1 });
     return sendSuccess(res, { agencies });
   } catch (error: any) {
     return sendError(res, error.message, 500);
@@ -128,7 +133,7 @@ export async function getPublicAgencies(req: AuthRequest, res: Response) {
 
 export async function getPublicAgencyById(req: AuthRequest, res: Response) {
   try {
-    const agency = await Agency.findById(req.params.id).select('name phone address logo provinces workingHours busLayout blockedDates rating reviewCount amenities highlighted');
+    const agency = await Agency.findById(req.params.id).select('name phone address logo provinces workingHours busLayout blockedDates rating reviewCount priceNote amenities highlighted');
     if (!agency) return sendError(res, 'Agency not found', 404);
     const data: any = agency.toObject();
     if (!data.busLayout) {
