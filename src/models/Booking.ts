@@ -17,6 +17,9 @@ export interface IPricingBreakdown {
   payoutCost: number;
   margin: number;
   customerTotal: number;
+  transactionFee?: number;
+  discount?: number;
+  totalBeforeDiscount?: number;
 }
 
 export interface IBooking extends Document {
@@ -149,6 +152,9 @@ const bookingSchema = new Schema<IBooking>(
       payoutCost: { type: Number, default: 0 },
       margin: { type: Number, default: 0 },
       customerTotal: { type: Number, default: 0 },
+      transactionFee: { type: Number, default: 0 },
+      discount: { type: Number, default: 0 },
+      totalBeforeDiscount: { type: Number, default: 0 },
     },
     agencyAmount: { type: Number, default: 0 },
     depositFee: { type: Number, default: 0 },

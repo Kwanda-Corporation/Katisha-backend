@@ -374,18 +374,22 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const totalAmount = effectivePrice * seats;
     const referenceCode = await resolveBookingReference(req.body?.referenceCode);
 
-    // Deterministic quote: service fee = 7% of the ticket value, processing fee
+    // Deterministic quote: service fee = 3.5% of the ticket value, processing fee
     // covers BOTH the pawaPay deposit and payout fees, and the settlement check
     // guarantees the service fee is never eaten by transaction costs.
+    // Group discount: 5% off total for > 2 tickets, only when tx costs + income stay safe.
     const quote = ticketQuote({
       ticketPrice: totalAmount,
       depositMno: mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
+      seats,
     });
     let systemFee = quote.service_fee;
     let agencyAmount = totalAmount;
     let payAmount = quote.total_price;
     let paymentFee = quote.processing_fee;
+    let discount = quote.discount;
+    let totalBeforeDiscount = quote.total_before_discount;
 
     if (req.body.useFreeTicket && req.user) {
       const user = await User.findById(req.user.userId);
@@ -396,6 +400,8 @@ export async function createBooking(req: AuthRequest, res: Response) {
         agencyAmount = totalAmount;
         payAmount = 0;
         paymentFee = 0;
+        discount = 0;
+        totalBeforeDiscount = 0;
       }
     }
 
@@ -461,6 +467,8 @@ export async function createBooking(req: AuthRequest, res: Response) {
         margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
+        discount,
+        totalBeforeDiscount,
       },
       payoutAmount: payAmount > 0 ? payoutAmount : 0,
       payoutTo: payAmount > 0 ? payoutConfig.phone : undefined,
@@ -800,10 +808,12 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const totalAmount = effectivePrice * seats;
     const referenceCode = await resolveBookingReference(req.body?.referenceCode);
 
+    // Group discount: 5% off total for > 2 tickets, only when tx costs + income stay safe.
     const quote = ticketQuote({
       ticketPrice: totalAmount,
       depositMno: mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
+      seats,
     });
     const systemFee = quote.service_fee;
     const agencyAmount = totalAmount;
@@ -873,6 +883,8 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
+        discount: quote.discount,
+        totalBeforeDiscount: quote.total_before_discount,
       },
       payoutAmount,
       payoutTo: payoutConfig.phone,
