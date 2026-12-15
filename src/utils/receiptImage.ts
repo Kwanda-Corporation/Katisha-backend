@@ -14,6 +14,8 @@ export interface ReceiptImageData {
   passengerPhone?: string;
   agencyName?: string;
   paymentMethod?: string;
+  /** Cash-at-station reservations are not paid yet; label the receipt accordingly. */
+  payOnArrival?: boolean;
 }
 
 function escapeXml(s: string): string {
@@ -79,18 +81,26 @@ export async function generateReceiptImage(
   const seatValue = `${data.seats} seat${data.seats > 1 ? 's' : ''}`;
   const amount = `${(data.totalAmount || 0).toLocaleString()} RWF`;
   const payment = escapeXml((data.paymentMethod || 'Mobile Money').toUpperCase());
+  const payOnArrival = data.payOnArrival === true;
+  const statusLine = payOnArrival ? 'Payment on arrival' : 'Payment confirmed';
+  const statusBadge = payOnArrival ? 'PAYMENT ON ARRIVAL' : 'PAYMENT CONFIRMED';
+  const amountLabel = payOnArrival ? 'AMOUNT TO PAY' : 'AMOUNT PAID';
+  const statusPillWidth = payOnArrival ? 248 : 208;
+  const noticeTitle = payOnArrival
+    ? 'Pay in cash at the bus station.'
+    : 'Keep this receipt safe.';
+  const noticeBody = payOnArrival
+    ? `Present this receipt at the station and pay ${amount}.`
+    : 'Your physical ticket will be issued by the agent at boarding.';
 
   const svg = `<svg width="${W}" height="${H}" xmlns="http://www.w3.org/2000/svg">
   <defs>
-    <filter id="cardShadow" x="-10%" y="-6%" width="120%" height="115%">
-      <feDropShadow dx="0" dy="8" stdDeviation="16" flood-color="#0B2B52" flood-opacity="0.10"/>
-    </filter>
     <clipPath id="headerClip">
       <rect x="0" y="0" width="${W}" height="330" rx="0"/>
     </clipPath>
   </defs>
 
-  <rect width="${W}" height="${H}" fill="#F5F7FA"/>
+  <rect width="${W}" height="${H}" fill="#FFFFFF"/>
 
   <!-- Header band -->
   <g clip-path="url(#headerClip)">
@@ -106,15 +116,15 @@ export async function generateReceiptImage(
   <path d="M ${CX - 16} 196 l 11 11 l 22 -24" fill="none" stroke="${GREEN}" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
 
   <text x="${CX}" y="272" text-anchor="middle" fill="#FFFFFF" font-family="${FONT}" font-size="38" font-weight="bold">BOOKING RECEIPT</text>
-  <text x="${CX}" y="306" text-anchor="middle" fill="#D6E4F7" font-family="${FONT}" font-size="20">Payment confirmed &#183; Booking reference ${ref}</text>
+  <text x="${CX}" y="306" text-anchor="middle" fill="#D6E4F7" font-family="${FONT}" font-size="20">${statusLine} &#183; Booking reference ${ref}</text>
 
-  <!-- Main card -->
-  <rect x="${PAD}" y="372" width="${W - PAD * 2}" height="800" rx="22" fill="#FFFFFF" filter="url(#cardShadow)"/>
+  <!-- Main card (flat white, no shadow) -->
+  <rect x="${PAD}" y="372" width="${W - PAD * 2}" height="800" rx="22" fill="#FFFFFF"/>
 
   <!-- Status pill -->
-  <rect x="${PAD + 40}" y="412" width="208" height="44" rx="22" fill="${GREEN_BG}"/>
+  <rect x="${PAD + 40}" y="412" width="${statusPillWidth}" height="44" rx="22" fill="${GREEN_BG}"/>
   <circle cx="${PAD + 66}" cy="434" r="7" fill="${GREEN}"/>
-  <text x="${PAD + 84}" y="441" fill="${GREEN}" font-family="${FONT}" font-size="18" font-weight="bold" letter-spacing="1">PAYMENT CONFIRMED</text>
+  <text x="${PAD + 84}" y="441" fill="${GREEN}" font-family="${FONT}" font-size="18" font-weight="bold" letter-spacing="1">${statusBadge}</text>
 
   <text x="${W - PAD - 40}" y="441" text-anchor="end" fill="${MUTED}" font-family="${MONO}" font-size="22" font-weight="bold">${ref}</text>
 
@@ -144,7 +154,7 @@ export async function generateReceiptImage(
   <line x1="${PAD + 40}" y1="900" x2="${W - PAD - 40}" y2="900" stroke="${DIVIDER}" stroke-width="2"/>
 
   <!-- Amount -->
-  <text x="${PAD + 40}" y="958" fill="${MUTED}" font-family="${FONT}" font-size="16" font-weight="bold" letter-spacing="3">AMOUNT PAID</text>
+  <text x="${PAD + 40}" y="958" fill="${MUTED}" font-family="${FONT}" font-size="16" font-weight="bold" letter-spacing="3">${amountLabel}</text>
   <text x="${PAD + 40}" y="1002" fill="${BLUE_DARK}" font-family="${FONT}" font-size="38" font-weight="bold">${amount}</text>
 
   <text x="${W - PAD - 40}" y="958" text-anchor="end" fill="${MUTED}" font-family="${FONT}" font-size="16" font-weight="bold" letter-spacing="3">METHOD</text>
@@ -153,8 +163,8 @@ export async function generateReceiptImage(
   <!-- Notice -->
   <rect x="${PAD + 40}" y="1050" width="${W - PAD * 2 - 80}" height="88" rx="12" fill="${BLUE_LIGHT}"/>
   <rect x="${PAD + 40}" y="1050" width="6" height="88" rx="3" fill="${BLUE}"/>
-  <text x="${PAD + 68}" y="1084" fill="${BLUE_DARK}" font-family="${FONT}" font-size="19" font-weight="bold">Keep this receipt safe.</text>
-  <text x="${PAD + 68}" y="1114" fill="${BLUE_DARK}" font-family="${FONT}" font-size="18">Your physical ticket will be issued by the agent at boarding.</text>
+  <text x="${PAD + 68}" y="1084" fill="${BLUE_DARK}" font-family="${FONT}" font-size="19" font-weight="bold">${escapeXml(noticeTitle)}</text>
+  <text x="${PAD + 68}" y="1114" fill="${BLUE_DARK}" font-family="${FONT}" font-size="18">${escapeXml(noticeBody)}</text>
 
   <!-- Footer -->
   <text x="${CX}" y="1256" text-anchor="middle" fill="${MUTED}" font-family="${FONT}" font-size="17" font-weight="bold" letter-spacing="2">NEED HELP?</text>

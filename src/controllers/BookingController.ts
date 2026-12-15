@@ -14,7 +14,7 @@ import Referral from '../models/Referral';
 import SystemSetting from '../models/SystemSetting';
 import AuditLog from '../models/AuditLog';
 import { sendSuccess, sendError } from '../utils/response';
-import { ticketQuote, mnoFromPaymentMethod, serviceFeeFor, TICKET_PRICING } from '../utils/serviceFee';
+import { ticketQuote, mnoFromPaymentMethod, serviceFeeFor, TICKET_PRICING, CASH_RESERVATION_FEE } from '../utils/serviceFee';
 import { AuthRequest } from '../middlewares/auth';
 import { generateReferenceCode, generateBookingRef } from '../utils/generateRef';
 import { generateAccessToken, generateRefreshToken } from '../utils/jwt';
@@ -102,6 +102,20 @@ function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
+/**
+ * Full customer-facing total for a booking (ticket + all fees), matching the
+ * amount shown on the website and charged/collected at the station.
+ */
+function getBookingCustomerTotal(booking: any): number {
+  const customerTotal = Number(booking?.pricing?.customerTotal || 0);
+  if (customerTotal > 0) return customerTotal;
+  return (
+    Number(booking?.totalAmount || 0) +
+    Number(booking?.systemFee || 0) +
+    Number(booking?.paymentFee || 0)
+  );
+}
+
 /** Human-readable payment channel for the receipt. */
 function paymentMethodLabel(method?: string): string {
   switch (method) {
@@ -111,6 +125,8 @@ function paymentMethodLabel(method?: string): string {
       return 'Airtel Money';
     case 'mpesa':
       return 'M-Pesa';
+    case 'cash':
+      return 'Payment on arrival';
     default:
       return 'Mobile Money';
   }
@@ -138,7 +154,7 @@ async function ensureBookingReceipt(booking: any): Promise<string | undefined> {
       travelTime: booking.travelTime,
       seats: booking.seats,
       seatNumbers: booking.seatNumbers,
-      totalAmount: Number(booking.totalAmount || 0) + Number(booking.systemFee || 0),
+      totalAmount: getBookingCustomerTotal(booking),
       passengerName:
         booking.passengerDetails?.[0]?.name ||
         booking.guestName ||
@@ -150,6 +166,9 @@ async function ensureBookingReceipt(booking: any): Promise<string | undefined> {
         '',
       agencyName,
       paymentMethod: paymentMethodLabel(booking.paymentMethod),
+      payOnArrival:
+        booking.paymentChannel === 'cash_at_station' ||
+        booking.paymentMethod === 'cash',
     });
 
     const url = await uploadBuffer(
@@ -184,7 +203,7 @@ export async function issueTicketForBooking(booking: any, payment: any): Promise
     travelTime: booking.travelTime,
     seats: booking.seats,
     seatNumbers: booking.seatNumbers,
-    totalAmount: booking.totalAmount,
+    totalAmount: getBookingCustomerTotal(booking),
     passengerName: booking.passengerDetails?.[0]?.name || booking.guestName || 'Passenger',
     passengerPhone: booking.passengerDetails?.[0]?.phone || booking.guestPhone || '',
     agencyName: agency?.name || 'Katisha',
@@ -216,6 +235,8 @@ export async function issueTicketForBooking(booking: any, payment: any): Promise
     ticketImage: ticketImageUrl,
     ticketHash: ticketData.hash,
   });
+  booking.ticketImage = ticketImageUrl;
+  booking.ticketHash = ticketData.hash;
 
   // The receipt is independent of the physical ticket: the passenger always
   // has proof of payment, even before the agent uploads the ticket photo.
@@ -268,24 +289,29 @@ export async function createBooking(req: AuthRequest, res: Response) {
       paymentProvider, paymentCountry,
     } = req.body;
 
-    // Only online payment is supported
-    const paymentChannel = 'pawapay_online' as const;
+    const requestedChannel = String(req.body.paymentChannel || 'pawapay_online');
+    const paymentChannel: 'pawapay_online' | 'cash_at_station' =
+      requestedChannel === 'cash_at_station' ? 'cash_at_station' : 'pawapay_online';
+    const isCash = paymentChannel === 'cash_at_station';
     const journeyType = 'east_africa' as const;
 
     if (!req.user) {
       return sendError(res, 'You must be logged in to create a booking', 401);
     }
 
-    if (!routeId || !agencyId || !origin || !destination || !travelDate || !travelTime || !seats || !paymentMethod || !phone) {
+    if (!routeId || !agencyId || !origin || !destination || !travelDate || !travelTime || !seats || !phone) {
+      return sendError(res, 'Missing required booking fields');
+    }
+    if (!isCash && !paymentMethod) {
       return sendError(res, 'Missing required booking fields');
     }
 
     // Resolve the selected country/provider against pawaPay's active options.
     const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
-    let providerSelection = paymentProvider
+    let providerSelection = !isCash && paymentProvider
       ? await findProviderOption(requestedCountry, paymentProvider)
       : null;
-    if (paymentProvider && !providerSelection) {
+    if (!isCash && paymentProvider && !providerSelection) {
       return sendError(
         res,
         'That payment option is not available in the selected country. Please pick another one.',
@@ -296,7 +322,9 @@ export async function createBooking(req: AuthRequest, res: Response) {
     // The network encoded in the paying phone number is authoritative. This
     // corrects a stale/default client selection (e.g. MTN while the passenger
     // entered an Airtel number) before the deposit is initiated.
-    const detectedNetwork = detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry);
+    const detectedNetwork = !isCash
+      ? detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry)
+      : null;
     if (detectedNetwork) {
       const detectedMethod = paymentMethodForNetwork(detectedNetwork);
       const currentMethod = String(providerSelection?.provider.method || paymentMethod || '').toLowerCase();
@@ -314,9 +342,11 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
     const phonePrefix = providerSelection?.country.prefix || '250';
-    const resolvedProvider = providerSelection?.provider.provider;
-    const resolvedMethod = providerSelection?.provider.method
-      || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod);
+    const resolvedProvider = isCash ? undefined : providerSelection?.provider.provider;
+    const resolvedMethod = isCash
+      ? 'cash'
+      : (providerSelection?.provider.method
+        || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod));
 
     // Fetch authenticated user's profile for ticket data
     const userProfile = await User.findById(req.user.userId).select('name phone');
@@ -380,7 +410,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
     // Group discount: 5% off total for > 2 tickets, only when tx costs + income stay safe.
     const quote = ticketQuote({
       ticketPrice: totalAmount,
-      depositMno: mnoFromPaymentMethod(resolvedMethod),
+      depositMno: isCash ? 'MTN' : mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
       seats,
     });
@@ -390,6 +420,18 @@ export async function createBooking(req: AuthRequest, res: Response) {
     let paymentFee = quote.processing_fee;
     let discount = quote.discount;
     let totalBeforeDiscount = quote.total_before_discount;
+
+    if (isCash) {
+      // Cash is collected at the bus station: the online quote plus a 1,000 RWF
+      // reservation-risk fee. There are no online transaction costs, so the
+      // amount above the ticket fare is recorded as system fee.
+      payAmount = quote.total_price + CASH_RESERVATION_FEE;
+      systemFee = payAmount - totalAmount;
+      agencyAmount = totalAmount;
+      paymentFee = 0;
+      discount = quote.discount;
+      totalBeforeDiscount = quote.total_before_discount + CASH_RESERVATION_FEE;
+    }
 
     if (req.body.useFreeTicket && req.user) {
       const user = await User.findById(req.user.userId);
@@ -406,23 +448,25 @@ export async function createBooking(req: AuthRequest, res: Response) {
     }
 
     const payoutConfig = await getPayoutConfig();
-    const depositFee = payAmount > 0 ? quote.settlement.deposit_fee : 0;
+    const depositFee = (!isCash && payAmount > 0) ? quote.settlement.deposit_fee : 0;
     const payoutAmount = agencyAmount;
-    const netSystemFee = payAmount > 0 ? round2(quote.settlement.service_fee_kept) : 0;
+    const netSystemFee = payAmount > 0
+      ? (isCash ? round2(systemFee) : round2(quote.settlement.service_fee_kept))
+      : 0;
     // Customer-facing amount in their own currency; RWF stays the ledger.
     const paymentAmount = convertFromRwf(payAmount, paymentCurrency);
     const fxRate = rwfPerUnit(paymentCurrency);
 
     const providerMin = providerSelection?.provider.minAmount;
     const providerMax = providerSelection?.provider.maxAmount;
-    if (paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
+    if (!isCash && paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
       return sendError(
         res,
         `The minimum amount for ${providerSelection!.provider.name} is ${providerMin} ${paymentCurrency}. Please choose another payment option.`,
         400,
       );
     }
-    if (paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
+    if (!isCash && paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
       return sendError(
         res,
         `The maximum amount for ${providerSelection!.provider.name} is ${providerMax} ${paymentCurrency}. Please choose another payment option.`,
@@ -453,7 +497,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
       systemFee,
       agencyAmount,
       depositFee,
-      payoutFee: payAmount > 0 ? quote.settlement.payout_fee : 0,
+      payoutFee: (!isCash && payAmount > 0) ? quote.settlement.payout_fee : 0,
       netSystemFee,
       pricing: {
         ticketPrice: effectivePrice,
@@ -463,15 +507,15 @@ export async function createBooking(req: AuthRequest, res: Response) {
         multiPassengerRate: 1,
         bookingFee: systemFee,
         depositCost: depositFee,
-        payoutCost: payAmount > 0 ? quote.settlement.payout_fee : 0,
+        payoutCost: (!isCash && payAmount > 0) ? quote.settlement.payout_fee : 0,
         margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
         discount,
         totalBeforeDiscount,
       },
-      payoutAmount: payAmount > 0 ? payoutAmount : 0,
-      payoutTo: payAmount > 0 ? payoutConfig.phone : undefined,
+      payoutAmount: (!isCash && payAmount > 0) ? payoutAmount : 0,
+      payoutTo: (!isCash && payAmount > 0) ? payoutConfig.phone : undefined,
       payoutStatus: 'pending',
       referenceCode,
       paymentMethod: resolvedMethod,
@@ -521,7 +565,13 @@ export async function createBooking(req: AuthRequest, res: Response) {
     }
 
     let payment: any = null;
-    if (payAmount > 0) {
+    if (isCash) {
+      // Cash on arrival: booking is reserved, payment is collected at the station.
+      booking.paymentStatus = 'pending';
+      booking.payoutStatus = 'skipped';
+      booking.paymentMethod = 'cash';
+      await booking.save();
+    } else if (payAmount > 0) {
       let result;
       try {
         result = await paymentService.initiateCollection({
@@ -570,11 +620,11 @@ export async function createBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Auto-generate the ticket immediately, but ONLY when the payment is already
-    // confirmed (free tickets / simulated dev env). Real payments stay
-    // "processing" here; the ticket is issued in trackBooking after pawaPay
-    // verifies the collection as COMPLETED.
-    if (booking.paymentStatus === 'paid') {
+    // Auto-generate the ticket immediately when payment is already confirmed
+    // (free tickets / simulated dev env) or when the seat is reserved for cash
+    // payment at the station. Real online payments stay "processing" here; the
+    // ticket is issued in trackBooking after pawaPay verifies the collection.
+    if (booking.paymentStatus === 'paid' || isCash) {
       try {
         await issueTicketForBooking(booking, payment);
       } catch (ticketErr) {
@@ -622,8 +672,8 @@ export async function createBooking(req: AuthRequest, res: Response) {
         type: booking.status === 'confirmed' ? 'booking_confirmed' : 'booking_created',
         title: booking.status === 'confirmed' ? 'Booking Confirmed' : 'Booking Created',
         message: booking.status === 'confirmed'
-          ? `Your booking ${referenceCode} has been confirmed. Total: ${totalAmount} RWF`
-          : `Your booking ${referenceCode} has been created. Total: ${totalAmount} RWF`,
+          ? `Your booking ${referenceCode} has been confirmed. Total: ${isCash ? payAmount : totalAmount} RWF${isCash ? ' - pay in cash at the bus station' : ''}`
+          : `Your booking ${referenceCode} has been created. Total: ${isCash ? payAmount : totalAmount} RWF`,
       });
     }
 
@@ -683,11 +733,16 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       paymentProvider, paymentCountry,
     } = req.body;
 
-    // Only online payment is supported
-    const paymentChannel = 'pawapay_online' as const;
+    const requestedChannel = String(req.body.paymentChannel || 'pawapay_online');
+    const paymentChannel: 'pawapay_online' | 'cash_at_station' =
+      requestedChannel === 'cash_at_station' ? 'cash_at_station' : 'pawapay_online';
+    const isCash = paymentChannel === 'cash_at_station';
     const journeyType = 'east_africa' as const;
 
-    if (!routeId || !agencyId || !origin || !destination || !travelDate || !travelTime || !seats || !paymentMethod || !phone) {
+    if (!routeId || !agencyId || !origin || !destination || !travelDate || !travelTime || !seats || !phone) {
+      return sendError(res, 'Missing required booking fields');
+    }
+    if (!isCash && !paymentMethod) {
       return sendError(res, 'Missing required booking fields');
     }
     if (!guestName) {
@@ -697,10 +752,10 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     // Resolve the selected country/provider against pawaPay's active options.
     // Old clients that do not send a country keep the Rwandan defaults.
     const requestedCountry = normalizeCountryCode(paymentCountry) || 'RWA';
-    let providerSelection = paymentProvider
+    let providerSelection = !isCash && paymentProvider
       ? await findProviderOption(requestedCountry, paymentProvider)
       : null;
-    if (paymentProvider && !providerSelection) {
+    if (!isCash && paymentProvider && !providerSelection) {
       return sendError(
         res,
         'That payment option is not available in the selected country. Please pick another one.',
@@ -710,7 +765,9 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
 
     // Same phone-prefix guard as the registered flow: never charge an Airtel
     // number through MTN (or vice versa) because a client defaulted to it.
-    const detectedNetwork = detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry);
+    const detectedNetwork = !isCash
+      ? detectPaymentNetwork(String(phone || ''), providerSelection?.country.code || requestedCountry)
+      : null;
     if (detectedNetwork) {
       const detectedMethod = paymentMethodForNetwork(detectedNetwork);
       const currentMethod = String(providerSelection?.provider.method || paymentMethod || '').toLowerCase();
@@ -728,9 +785,11 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
     const phonePrefix = providerSelection?.country.prefix || '250';
-    const resolvedProvider = providerSelection?.provider.provider;
-    const resolvedMethod = providerSelection?.provider.method
-      || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod);
+    const resolvedProvider = isCash ? undefined : providerSelection?.provider.provider;
+    const resolvedMethod = isCash
+      ? 'cash'
+      : (providerSelection?.provider.method
+        || (detectedNetwork ? paymentMethodForNetwork(detectedNetwork) : paymentMethod));
 
     const route = await Route.findById(routeId);
     if (!route) return sendError(res, 'Route not found', 404);
@@ -811,14 +870,27 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     // Group discount: 5% off total for > 2 tickets, only when tx costs + income stay safe.
     const quote = ticketQuote({
       ticketPrice: totalAmount,
-      depositMno: mnoFromPaymentMethod(resolvedMethod),
+      depositMno: isCash ? 'MTN' : mnoFromPaymentMethod(resolvedMethod),
       payoutMno: 'MTN',
       seats,
     });
-    const systemFee = quote.service_fee;
-    const agencyAmount = totalAmount;
-    const payAmount = quote.total_price;
-    const paymentFee = quote.processing_fee;
+    let systemFee = quote.service_fee;
+    let agencyAmount = totalAmount;
+    let payAmount = quote.total_price;
+    let paymentFee = quote.processing_fee;
+
+    let totalBeforeDiscount = quote.total_before_discount;
+    if (isCash) {
+      // Cash is collected at the bus station: the online quote plus a 1,000 RWF
+      // reservation-risk fee. There are no online transaction costs, so the
+      // amount above the ticket fare is recorded as system fee.
+      payAmount = quote.total_price + CASH_RESERVATION_FEE;
+      systemFee = payAmount - totalAmount;
+      agencyAmount = totalAmount;
+      paymentFee = 0;
+      totalBeforeDiscount = quote.total_before_discount + CASH_RESERVATION_FEE;
+    }
+
     // The traveller is charged in their own currency; RWF remains the ledger
     // currency for the ticket, fees and settlements.
     const paymentAmount = convertFromRwf(payAmount, paymentCurrency);
@@ -826,14 +898,14 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
 
     const providerMin = providerSelection?.provider.minAmount;
     const providerMax = providerSelection?.provider.maxAmount;
-    if (paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
+    if (!isCash && paymentAmount > 0 && providerMin != null && paymentAmount < providerMin) {
       return sendError(
         res,
         `The minimum amount for ${providerSelection!.provider.name} is ${providerMin} ${paymentCurrency}. Please choose another payment option.`,
         400,
       );
     }
-    if (paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
+    if (!isCash && paymentAmount > 0 && providerMax != null && paymentAmount > providerMax) {
       return sendError(
         res,
         `The maximum amount for ${providerSelection!.provider.name} is ${providerMax} ${paymentCurrency}. Please choose another payment option.`,
@@ -842,12 +914,14 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     }
 
     const payoutConfig = await getPayoutConfig();
-    const depositFee = quote.settlement.deposit_fee;
+    const depositFee = (!isCash && payAmount > 0) ? quote.settlement.deposit_fee : 0;
     const payoutAmount = agencyAmount;
-    const netSystemFee = round2(quote.settlement.service_fee_kept);
+    const netSystemFee = payAmount > 0
+      ? (isCash ? round2(systemFee) : round2(quote.settlement.service_fee_kept))
+      : 0;
 
     // Backend validation: customerTotal must cover ticket + Katisha fee + transaction fee
-    if (payAmount > 0) {
+    if (!isCash && payAmount > 0) {
       const requiredMin = totalAmount + systemFee + paymentFee;
       if (payAmount < requiredMin) {
         return sendError(res, 'Payment amount is insufficient to cover ticket, service fee, and transaction cost', 400);
@@ -869,7 +943,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       systemFee,
       agencyAmount,
       depositFee,
-      payoutFee: quote.settlement.payout_fee,
+      payoutFee: isCash ? 0 : quote.settlement.payout_fee,
       netSystemFee,
       pricing: {
         ticketPrice: effectivePrice,
@@ -879,15 +953,15 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
         multiPassengerRate: 1,
         bookingFee: systemFee,
         depositCost: depositFee,
-        payoutCost: quote.settlement.payout_fee,
+        payoutCost: isCash ? 0 : quote.settlement.payout_fee,
         margin: netSystemFee,
         customerTotal: payAmount,
         transactionFee: paymentFee,
         discount: quote.discount,
-        totalBeforeDiscount: quote.total_before_discount,
+        totalBeforeDiscount,
       },
-      payoutAmount,
-      payoutTo: payoutConfig.phone,
+      payoutAmount: isCash ? 0 : payoutAmount,
+      payoutTo: isCash ? undefined : payoutConfig.phone,
       payoutStatus: 'pending',
       referenceCode,
       paymentMethod: resolvedMethod,
@@ -933,7 +1007,13 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     }
 
     let payment: any = null;
-    if (payAmount > 0) {
+    if (isCash) {
+      // Cash on arrival: booking is reserved, payment is collected at the station.
+      booking.paymentStatus = 'pending';
+      booking.payoutStatus = 'skipped';
+      booking.paymentMethod = 'cash';
+      await booking.save();
+    } else if (payAmount > 0) {
       let result;
       try {
         result = await paymentService.initiateCollection({
@@ -982,10 +1062,11 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       });
     }
 
-    // Auto-generate the ticket, but ONLY when the payment is already confirmed
-    // (simulated dev env). Real payments stay "processing" here; the ticket is
-    // issued in trackBooking after pawaPay verifies the collection as COMPLETED.
-    if (booking.paymentStatus === 'paid') {
+    // Auto-generate the ticket when payment is already confirmed (simulated dev
+    // env) or when the seat is reserved for cash payment at the station. Real
+    // online payments stay "processing" here; the ticket is issued in
+    // trackBooking after pawaPay verifies the collection as COMPLETED.
+    if (booking.paymentStatus === 'paid' || isCash) {
       try {
         await issueTicketForBooking(booking, payment);
       } catch (ticketErr) {
@@ -1111,16 +1192,18 @@ export async function getUserBookings(req: AuthRequest, res: Response) {
       filter.status = req.query.status;
     } else {
       // A booking is only "placed" once its payment is confirmed. Processing or
-      // failed payments must NOT appear in the user's trips — a ticket is only
-      // issued after pawaPay verifies the deposit as COMPLETED. One exception:
-      // MoMo merchant-code payments stay "processing" until a system admin
-      // reviews them, and passengers must still be able to open their stored
-      // payment receipt from My Trips while the review is pending.
+      // failed online payments must NOT appear in the user's trips — a ticket is
+      // only issued after pawaPay verifies the deposit as COMPLETED. Two
+      // exceptions: MoMo merchant-code payments stay "processing" until an admin
+      // reviews them, and confirmed cash-at-station reservations stay "pending"
+      // until the passenger pays at the station. Both must remain visible in My
+      // Trips with their ticket/receipt.
       filter.$and = [
         {
           $or: [
             { paymentStatus: 'paid' },
             { paymentStatus: 'processing', status: { $nin: ['cancelled', 'rejected'] } },
+            { paymentChannel: 'cash_at_station', paymentStatus: 'pending', status: 'confirmed' },
           ],
         },
       ];
@@ -1867,10 +1950,12 @@ export async function viewTicket(req: AuthRequest, res: Response) {
       }
     }
 
-    // Never mint a ticket for a booking whose payment was not confirmed. This
-    // endpoint used to generate a ticket on-the-fly with no payment check,
-    // which minted tickets for failed/processing payments.
-    if (booking.paymentStatus !== 'paid') {
+    // Never mint a ticket for an online booking whose payment was not confirmed.
+    // Cash-at-station reservations are confirmed seats with an unpaid balance,
+    // so their ticket is valid and available before payment at the station.
+    const isConfirmedCashReservation =
+      booking.paymentChannel === 'cash_at_station' && booking.status === 'confirmed';
+    if (booking.paymentStatus !== 'paid' && !isConfirmedCashReservation) {
       return sendError(res, 'Ticket is not available yet — payment has not been confirmed.', 402);
     }
 
@@ -1904,7 +1989,7 @@ export async function viewTicket(req: AuthRequest, res: Response) {
           travelTime: booking.travelTime,
           seats: booking.seats,
           seatNumbers: booking.seatNumbers,
-          totalAmount: booking.totalAmount,
+          totalAmount: getBookingCustomerTotal(booking),
           passengerName: ticketPassengerName,
           passengerPhone: ticketPassengerPhone,
           agencyName: (booking.agency as any)?.name,
@@ -1961,10 +2046,12 @@ export async function viewTicket(req: AuthRequest, res: Response) {
         travelTime: booking.travelTime,
         seats: booking.seats,
         seatNumbers: booking.seatNumbers,
-        totalAmount: booking.totalAmount,
+        totalAmount: getBookingCustomerTotal(booking),
         passengerDetails: booking.passengerDetails,
         status: booking.status,
         paymentStatus: booking.paymentStatus,
+        paymentChannel: booking.paymentChannel,
+        paymentMethod: booking.paymentMethod,
         agentSeen: booking.agentSeen,
         readyAt: booking.readyAt,
         ticketProofImage: booking.ticketProofImage,

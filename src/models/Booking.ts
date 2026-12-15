@@ -85,7 +85,7 @@ export interface IBooking extends Document {
   paymentAmount?: number;
   /** RWF value of one unit of `paymentCurrency` at the time of payment. */
   fxRate?: number;
-  paymentChannel?: 'momo_merchant' | 'pawapay_online';
+  paymentChannel?: 'momo_merchant' | 'pawapay_online' | 'cash_at_station';
   paymentFee?: number;
   paymentRef?: string;
   transactionRef?: string;
@@ -188,7 +188,7 @@ const bookingSchema = new Schema<IBooking>(
     paymentCurrency: { type: String },
     paymentAmount: { type: Number },
     fxRate: { type: Number },
-    paymentChannel: { type: String, enum: ['momo_merchant', 'pawapay_online'] },
+    paymentChannel: { type: String, enum: ['momo_merchant', 'pawapay_online', 'cash_at_station'] },
     paymentFee: { type: Number, default: 0 },
     paymentRef: { type: String },
     transactionRef: { type: String },
