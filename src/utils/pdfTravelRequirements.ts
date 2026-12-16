@@ -1,0 +1,207 @@
+import PDFDocument from 'pdfkit';
+import type { LookupResult } from '../services/TravelRequirementService';
+
+const BLUE = '#0854AE';
+const DARK = '#0F172A';
+const GRAY = '#64748B';
+const LIGHT_BLUE = '#EAF2FF';
+const AMBER_BG = '#FEF3C7';
+const RED = '#B45309';
+
+/**
+ * Generates a printable PDF with the five travel-requirement items, official
+ * link, also-carry checklist and mandatory disclaimer.
+ * Helvetica/WinAnsi is used, so non-ASCII/emoji are intentionally avoided here.
+ */
+export async function generateTravelRequirementsPdf(data: LookupResult): Promise<Buffer> {
+  const doc = new PDFDocument({
+    size: 'A4',
+    margins: { top: 50, bottom: 50, left: 50, right: 50 },
+    info: {
+      Title: `Katisha Travel Requirements - ${data.nationality.name} to ${data.destination.name}`,
+      Author: 'Katisha Bus Booking',
+      Subject: 'Travel requirements',
+    },
+  });
+
+  const chunks: Buffer[] = [];
+  doc.on('data', (chunk: Buffer) => chunks.push(chunk));
+
+  const pageWidth = doc.page.width - 100;
+  let y = 50;
+  const bottomLimit = () => doc.page.height - 70;
+
+  const ensureSpace = (needed: number) => {
+    if (y + needed > bottomLimit()) {
+      doc.addPage();
+      y = 50;
+    }
+  };
+
+  const clean = (value: string) =>
+    String(value || '')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/\u00B7/g, '|')
+      .replace(/[\u2192]/g, '->');
+
+  const paragraph = (
+    text: string,
+    options: { size?: number; bold?: boolean; color?: string; gap?: number; indent?: number } = {},
+  ) => {
+    const size = options.size ?? 10;
+    const indent = options.indent ?? 0;
+    doc.font(options.bold ? 'Helvetica-Bold' : 'Helvetica').fontSize(size).fillColor(options.color || DARK);
+    const height = doc.heightOfString(clean(text), { width: pageWidth - indent, lineGap: 2 });
+    ensureSpace(height + 2);
+    doc.text(clean(text), 50 + indent, y, { width: pageWidth - indent, lineGap: 2 });
+    y += height + (options.gap ?? 6);
+  };
+
+  // Header band
+  doc.rect(0, 0, doc.page.width, 112).fill(BLUE);
+  doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(22).text('Katisha', 50, 30);
+  doc.font('Helvetica').fontSize(12).fillColor('#D6E6FF').text('Travel Requirements', 50, 58);
+  doc.fontSize(9).fillColor('#B9D4FF').text('katisha.today', 50, 80);
+  y = 132;
+
+  // Traveller / destination summary
+  doc.roundedRect(50, y, pageWidth, 52, 8).fill(LIGHT_BLUE);
+  doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(12)
+    .text(clean(`${data.nationality.name} national`), 64, y + 11, { width: pageWidth - 28 });
+  doc.fillColor(GRAY).font('Helvetica').fontSize(9)
+    .text(
+      clean(
+        `Travelling to ${data.destination.name}  |  Nationality group: ${
+          data.groupUsedLabel || data.nationality.groupLabels.join(', ')
+        }  |  Rules reviewed: ${data.lastReviewedAt}`,
+      ),
+      64,
+      y + 29,
+      { width: pageWidth - 28 },
+    );
+  y += 68;
+
+  // Five required items, in order.
+  const items: Array<{ n: number; label: string; value: string; note?: string }> = [
+    {
+      n: 1,
+      label: 'Passport',
+      value: data.requirement.passport,
+      note: data.passportNote,
+    },
+    {
+      n: 2,
+      label: 'Visa needed?',
+      value: data.requirement.visaNeeded,
+    },
+    {
+      n: 3,
+      label: 'How to get it',
+      value: data.requirement.howToGet,
+    },
+    {
+      n: 4,
+      label: 'Amount (USD unless stated)',
+      value: data.requirement.amount,
+    },
+    {
+      n: 5,
+      label: 'Yellow fever certificate',
+      value: data.requirement.yellowFever,
+    },
+  ];
+
+  for (const item of items) {
+    const valueHeight = doc.font('Helvetica-Bold').fontSize(11).heightOfString(clean(item.value), {
+      width: pageWidth - 44,
+      lineGap: 2,
+    });
+    const noteHeight = item.note
+      ? doc.font('Helvetica').fontSize(9).heightOfString(clean(item.note), { width: pageWidth - 44, lineGap: 1 }) + 4
+      : 0;
+    ensureSpace(valueHeight + noteHeight + 34);
+    doc.circle(62, y + 8, 10).fill(BLUE);
+    doc.fillColor('#FFFFFF').font('Helvetica-Bold').fontSize(9).text(String(item.n), 53, y + 3, { width: 18, align: 'center' });
+    doc.fillColor(GRAY).font('Helvetica-Bold').fontSize(8).text(item.label.toUpperCase(), 82, y, { width: pageWidth - 44 });
+    doc.fillColor(DARK).font('Helvetica-Bold').fontSize(11).text(clean(item.value), 82, y + 13, { width: pageWidth - 44, lineGap: 2 });
+    let after = y + 13 + valueHeight;
+    if (item.note) {
+      doc.fillColor(GRAY).font('Helvetica').fontSize(9).text(clean(item.note), 82, after + 2, { width: pageWidth - 44, lineGap: 1 });
+      after += noteHeight;
+    }
+    y = after + 10;
+  }
+
+  if (data.requirement.verify) {
+    const flag = 'Some details for this route are marked [VERIFY]: sources conflicted or may change. Confirm on the official immigration website before you travel.';
+    const h = doc.font('Helvetica-Bold').fontSize(9).heightOfString(clean(flag), { width: pageWidth - 24, lineGap: 2 });
+    ensureSpace(h + 16);
+    doc.roundedRect(50, y, pageWidth, h + 14, 6).fill(AMBER_BG);
+    doc.fillColor(RED).font('Helvetica-Bold').fontSize(9).text(clean(flag), 62, y + 7, { width: pageWidth - 24, lineGap: 2 });
+    y += h + 26;
+  }
+
+  if (data.requirement.notes) {
+    ensureSpace(30);
+    doc.fillColor(DARK).font('Helvetica-Bold').fontSize(10).text('Country notes', 50, y);
+    y += 15;
+    paragraph(data.requirement.notes, { size: 9.5, color: '#334155', gap: 10 });
+  }
+
+  ensureSpace(40);
+  doc.fillColor(DARK).font('Helvetica-Bold').fontSize(10).text('Also carry', 50, y);
+  y += 15;
+  for (const entry of data.alsoCarry) {
+    ensureSpace(16);
+    doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(9.5).text('-', 52, y, { width: 10 });
+    const h = doc.font('Helvetica').fontSize(9.5).heightOfString(clean(entry), { width: pageWidth - 20, lineGap: 1 });
+    doc.fillColor(DARK).text(clean(entry), 64, y, { width: pageWidth - 20, lineGap: 1 });
+    y += Math.max(14, h + 3);
+  }
+  y += 6;
+
+  if (data.yellowFeverAdvice) {
+    ensureSpace(30);
+    paragraph(data.yellowFeverAdvice, { size: 8.5, color: GRAY, gap: 12 });
+  }
+
+  ensureSpace(46);
+  doc.roundedRect(50, y, pageWidth, 38, 6).fill(LIGHT_BLUE);
+  doc.fillColor(GRAY).font('Helvetica-Bold').fontSize(8).text('OFFICIAL WEBSITE', 62, y + 7, { width: pageWidth - 24 });
+  doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(10).text(data.requirement.officialUrl, 62, y + 19, {
+    width: pageWidth - 24,
+    link: data.requirement.officialUrl,
+    underline: true,
+  });
+  y += 52;
+
+  // Disclaimer (always shown verbatim).
+  const disclaimerHeight = doc.font('Helvetica-Bold').fontSize(9.5).heightOfString(clean(data.disclaimer), {
+    width: pageWidth - 28,
+    lineGap: 2,
+  });
+  ensureSpace(disclaimerHeight + 24);
+  doc.roundedRect(50, y, pageWidth, disclaimerHeight + 18, 6).fillAndStroke('#FFF7ED', '#FDBA74');
+  doc.fillColor('#7C2D12').font('Helvetica-Bold').fontSize(9.5).text(clean(data.disclaimer), 64, y + 9, {
+    width: pageWidth - 28,
+    lineGap: 2,
+  });
+  y += disclaimerHeight + 30;
+
+  // Footer note
+  ensureSpace(24);
+  doc.fillColor(GRAY).font('Helvetica').fontSize(8)
+    .text(clean(`${data.reviewNote} Generated by Katisha on ${new Date().toISOString().slice(0, 10)}.`), 50, y, {
+      width: pageWidth,
+      align: 'center',
+    });
+
+  doc.end();
+  await new Promise<void>((resolve, reject) => {
+    doc.on('end', () => resolve());
+    doc.on('error', reject);
+  });
+  return Buffer.concat(chunks);
+}

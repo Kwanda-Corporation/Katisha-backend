@@ -101,6 +101,12 @@ export interface IBooking extends Document {
   guestEmail?: string;
   guestPhone?: string;
   guestName?: string;
+  /** Traveller nationality (ISO 3166-1 alpha-2) captured before payment. */
+  nationalityCode?: string;
+  nationalityName?: string;
+  /** Destination country derived from the route's country corridor. */
+  destinationCountryCode?: string;
+  destinationCountryName?: string;
   freeTicketUsed: boolean;
   isBulkBooking: boolean;
   purpose?: string;
@@ -204,6 +210,10 @@ const bookingSchema = new Schema<IBooking>(
     guestEmail: { type: String },
     guestPhone: { type: String },
     guestName: { type: String },
+    nationalityCode: { type: String, uppercase: true, trim: true },
+    nationalityName: { type: String, trim: true },
+    destinationCountryCode: { type: String, uppercase: true, trim: true },
+    destinationCountryName: { type: String, trim: true },
     freeTicketUsed: { type: Boolean, default: false },
     isBulkBooking: { type: Boolean, default: false },
     purpose: { type: String },

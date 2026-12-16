@@ -39,6 +39,10 @@ import { generateSecureTicket } from '../utils/ticket';
 import { generateTicketImage } from '../utils/ticketImage';
 import { generateReceiptImage } from '../utils/receiptImage';
 import {
+  nationalityByCode,
+  resolveDestinationCountry,
+} from '../data/travelRequirements';
+import {
   agencyFilterForAgent,
   agentClaimFilter,
   agentsForBooking,
@@ -244,7 +248,11 @@ export async function issueTicketForBooking(booking: any, payment: any): Promise
     typeof booking.toObject === 'function' ? booking.toObject() : booking;
   await ensureBookingReceipt({ ...bookingSnapshot, agency });
 
-  if (booking.user) {
+  const isUnpaidCashReservation =
+    (booking.paymentChannel === 'cash_at_station' ||
+      booking.paymentMethod === 'cash') &&
+    booking.paymentStatus !== 'paid';
+  if (booking.user && !isUnpaidCashReservation) {
     emitToUser(booking.user.toString(), 'ticket_uploaded', {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
@@ -403,6 +411,14 @@ export async function createBooking(req: AuthRequest, res: Response) {
     const effectivePrice = getEffectiveTicketPrice(route, destination);
     const totalAmount = effectivePrice * seats;
     const referenceCode = await resolveBookingReference(req.body?.referenceCode);
+    const nationalityInput = String(
+      req.body?.nationalityCode || req.body?.nationality || '',
+    ).trim();
+    const nationality = nationalityInput ? nationalityByCode(nationalityInput) : undefined;
+    if (nationalityInput && !nationality) {
+      return sendError(res, 'Please choose a valid nationality', 400);
+    }
+    const destCountry = resolveDestinationCountry(route.countries, destination);
 
     // Deterministic quote: service fee = 3.5% of the ticket value, processing fee
     // covers BOTH the pawaPay deposit and payout fees, and the settlement check
@@ -536,6 +552,15 @@ export async function createBooking(req: AuthRequest, res: Response) {
       contactPhone: contactPhone || undefined,
     };
 
+    if (nationality) {
+      bookingData.nationalityCode = nationality.code;
+      bookingData.nationalityName = nationality.name;
+    }
+    if (destCountry) {
+      bookingData.destinationCountryCode = destCountry.code;
+      bookingData.destinationCountryName = destCountry.name;
+    }
+
     bookingData.user = req.user.userId;
     if (req.user.email) bookingData.guestEmail = req.user.email;
 
@@ -648,7 +673,9 @@ export async function createBooking(req: AuthRequest, res: Response) {
       referenceCode,
       origin,
       destination,
-      message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+      message: isCash
+        ? `New pay-on-arrival booking ${referenceCode} - ${payAmount} RWF. Confirm payment when the passenger arrives.`
+        : `New booking ${referenceCode} - ${totalAmount} RWF`,
     });
 
     // The agent is only alerted once the booking is PAID — an unpaid booking is
@@ -866,6 +893,14 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
     const effectivePrice = getEffectiveTicketPrice(route, destination);
     const totalAmount = effectivePrice * seats;
     const referenceCode = await resolveBookingReference(req.body?.referenceCode);
+    const nationalityInput = String(
+      req.body?.nationalityCode || req.body?.nationality || '',
+    ).trim();
+    const nationality = nationalityInput ? nationalityByCode(nationalityInput) : undefined;
+    if (nationalityInput && !nationality) {
+      return sendError(res, 'Please choose a valid nationality', 400);
+    }
+    const destCountry = resolveDestinationCountry(route.countries, destination);
 
     // Group discount: 5% off total for > 2 tickets, only when tx costs + income stay safe.
     const quote = ticketQuote({
@@ -982,6 +1017,15 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       user: user._id,
     };
 
+    if (nationality) {
+      bookingData.nationalityCode = nationality.code;
+      bookingData.nationalityName = nationality.name;
+    }
+    if (destCountry) {
+      bookingData.destinationCountryCode = destCountry.code;
+      bookingData.destinationCountryName = destCountry.name;
+    }
+
     // Same attribution as the signed-in path: a promoter link should earn
     // commission whether the customer books as a guest or with an account.
     const attribution = await attributePromoter({
@@ -1090,7 +1134,9 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
       referenceCode,
       origin,
       destination,
-      message: `New booking ${referenceCode} - ${totalAmount} RWF`,
+      message: isCash
+        ? `New pay-on-arrival booking ${referenceCode} - ${payAmount} RWF. Confirm payment when the passenger arrives.`
+        : `New booking ${referenceCode} - ${totalAmount} RWF`,
     });
 
     // The agent is only alerted once the booking is PAID — an unpaid booking is
@@ -1620,7 +1666,14 @@ export async function markBookingSeen(req: AuthRequest, res: Response) {
     const booking = await Booking.findById(id).populate('route', 'origin destination');
 
     if (!booking) return sendError(res, 'Booking not found', 404);
-    if (booking.paymentStatus !== 'paid') {
+    const isCashAtStation =
+      booking.paymentChannel === 'cash_at_station' ||
+      booking.paymentMethod === 'cash';
+    const isCashPending =
+      isCashAtStation &&
+      booking.paymentStatus === 'pending' &&
+      booking.status === 'confirmed';
+    if (booking.paymentStatus !== 'paid' && !isCashPending) {
       return sendError(res, 'This booking has not been paid yet', 400);
     }
     if (booking.status === 'pending') {
@@ -1663,6 +1716,14 @@ export async function markBookingSeen(req: AuthRequest, res: Response) {
       booking.agentSeenBy = claimed.agentSeenBy;
     }
 
+    // Cash collected at the station: the agent's confirmation marks the
+    // pay-on-arrival balance as paid, then the same ticket-photo step follows.
+    if (isCashPending) {
+      booking.paymentStatus = 'paid';
+      booking.paidAt = new Date();
+      await booking.save();
+    }
+
     const seenPayload = {
       bookingId: booking._id,
       referenceCode: booking.referenceCode,
@@ -1694,7 +1755,11 @@ export async function markBookingSeen(req: AuthRequest, res: Response) {
       console.warn('Agency admin seen notification failed:', notifyErr);
     }
 
-    return sendSuccess(res, { booking }, 'Booking marked as seen');
+    return sendSuccess(
+      res,
+      { booking },
+      isCashPending ? 'Cash payment confirmed' : 'Booking marked as seen',
+    );
   } catch (error: any) {
     return sendError(res, error.message, 500);
   }
@@ -1820,7 +1885,14 @@ export async function rejectBooking(req: AuthRequest, res: Response) {
 
     const booking = await Booking.findById(id);
     if (!booking) return sendError(res, 'Booking not found', 404);
-    if (booking.status !== 'pending') return sendError(res, 'Booking is not in pending status');
+    const isCashPending =
+      booking.status === 'confirmed' &&
+      booking.paymentStatus === 'pending' &&
+      (booking.paymentChannel === 'cash_at_station' ||
+        booking.paymentMethod === 'cash');
+    if (booking.status !== 'pending' && !isCashPending) {
+      return sendError(res, 'Booking is not in pending status');
+    }
     if (!reason) return sendError(res, 'Rejection reason is required');
 
     booking.status = 'rejected';
@@ -1829,7 +1901,7 @@ export async function rejectBooking(req: AuthRequest, res: Response) {
     booking.rejectedAt = new Date();
     await booking.save();
 
-    if (!booking.freeTicketUsed) {
+    if (booking.paymentStatus === 'paid' && !booking.freeTicketUsed) {
       booking.paymentStatus = 'refunded';
       await booking.save();
     }
