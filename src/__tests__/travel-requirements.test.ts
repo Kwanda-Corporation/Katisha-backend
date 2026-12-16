@@ -128,6 +128,37 @@ describe('GET /api/travel-requirements/lookup', () => {
     expect(uk.body.data.requirement.amount).toContain('$55');
   });
 
+  it('flags where paying for the visa on arrival is allowed', async () => {
+    const lookup = (nat: string, dest: string) =>
+      request(app).get(`/api/travel-requirements/lookup?nationality=${nat}&destination=${dest}`);
+
+    // Visa on arrival / pay on arrival is allowed.
+    const tanzaniaUS = await lookup('US', 'TZ');
+    expect(tanzaniaUS.body.data.requirement.payOnArrival).toBe(true);
+    const rwandaUK = await lookup('GB', 'RW');
+    expect(rwandaUK.body.data.requirement.payOnArrival).toBe(true);
+    const zambiaRwanda = await lookup('RW', 'ZM');
+    expect(zambiaRwanda.body.data.requirement.payOnArrival).toBe(true);
+    const mozambiqueUK = await lookup('GB', 'MZ');
+    expect(mozambiqueUK.body.data.requirement.payOnArrival).toBe(true);
+    const malawiRwanda = await lookup('RW', 'MW');
+    expect(malawiRwanda.body.data.requirement.payOnArrival).toBe(true);
+    const zimbabweUK = await lookup('GB', 'ZW');
+    expect(zimbabweUK.body.data.requirement.payOnArrival).toBe(true);
+
+    // Must apply before travel — no pay on arrival.
+    const ugandaUK = await lookup('GB', 'UG');
+    expect(ugandaUK.body.data.requirement.payOnArrival).toBe(false);
+    const kenyaUK = await lookup('GB', 'KE');
+    expect(kenyaUK.body.data.requirement.payOnArrival).toBe(false);
+    const drcUganda = await lookup('UG', 'CD');
+    expect(drcUganda.body.data.requirement.payOnArrival).toBe(false);
+    const southAfricaKenya = await lookup('KE', 'ZA');
+    expect(southAfricaKenya.body.data.requirement.payOnArrival).toBe(false);
+    const southAfricaUK = await lookup('GB', 'ZA');
+    expect(southAfricaUK.body.data.requirement.payOnArrival).toBe(false);
+  });
+
   it('uses free visa on arrival for African Union nationals going to Rwanda', async () => {
     const res = await request(app).get('/api/travel-requirements/lookup?nationality=NG&destination=RW');
     expect(res.status).toBe(200);
@@ -165,6 +196,75 @@ describe('GET /api/travel-requirements/download', () => {
     const body = res.body as Buffer;
     expect(Buffer.isBuffer(body)).toBe(true);
     expect(body.subarray(0, 4).toString()).toBe('%PDF');
+  });
+});
+
+describe('GET /api/travel-requirements/destination', () => {
+  it('returns all nationality-group rules for a destination', async () => {
+    const res = await request(app).get('/api/travel-requirements/destination?destination=ZM');
+    expect(res.status).toBe(200);
+    const data = res.body.data;
+    expect(data.destination.code).toBe('ZM');
+    expect(data.destination.name).toBe('Zambia');
+    expect(data.groups.map((g: any) => g.group)).toEqual(['R', 'EAC', 'SADC', 'AF', 'INT']);
+    const labels = data.groups.map((g: any) => g.label).join(' | ');
+    expect(labels).toContain('East African');
+    expect(labels).toContain('Other African');
+    expect(labels).toContain('Non-African');
+    const eac = data.groups.find((g: any) => g.group === 'EAC');
+    expect(eac.requirement.payOnArrival).toBe(true);
+    expect(eac.requirement.amount).toContain('$50');
+    const sadc = data.groups.find((g: any) => g.group === 'SADC');
+    expect(sadc.requirement.visaNeeded).toBe('No');
+    expect(data.groups.every((g: any) => g.requirement.officialUrl.startsWith('https://'))).toBe(true);
+    expect(data.disclaimer).toContain('Katisha is not responsible for entry refusals.');
+    expect(Array.isArray(data.exceptions)).toBe(true);
+  });
+
+  it('includes nationality-specific exceptions for the destination', async () => {
+    const res = await request(app).get('/api/travel-requirements/destination?destination=KE');
+    expect(res.status).toBe(200);
+    const codes = res.body.data.exceptions.flatMap((e: any) => e.nationalityCodes);
+    expect(codes).toEqual(expect.arrayContaining(['LY', 'SO']));
+  });
+
+  it('reflects admin overrides in the all-nationalities view', async () => {
+    await request(app)
+      .put('/api/travel-requirements/admin')
+      .set('Authorization', `Bearer ${adminToken}`)
+      .send({
+        destinationCode: 'ZM',
+        group: 'INT',
+        howToGet: 'Pay ON ARRIVAL or apply online before travel (custom)',
+        amount: 'Custom international amount $75',
+        feeUsd: 75,
+        verify: false,
+      });
+    const res = await request(app).get('/api/travel-requirements/destination?destination=ZM');
+    const intl = res.body.data.groups.find((g: any) => g.group === 'INT');
+    expect(intl.isOverridden).toBe(true);
+    expect(intl.requirement.amount).toBe('Custom international amount $75');
+    expect(intl.requirement.payOnArrival).toBe(true);
+  });
+
+  it('rejects unknown destinations', async () => {
+    const res = await request(app).get('/api/travel-requirements/destination?destination=ZZ');
+    expect(res.status).toBe(400);
+  });
+
+  it('downloads the all-nationalities PDF', async () => {
+    const res = await request(app)
+      .get('/api/travel-requirements/download?destination=ZM')
+      .buffer(true)
+      .parse((r, callback) => {
+        const chunks: Buffer[] = [];
+        r.on('data', (c: Buffer) => chunks.push(Buffer.from(c)));
+        r.on('end', () => callback(null, Buffer.concat(chunks)));
+      });
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toContain('application/pdf');
+    expect(res.headers['content-disposition']).toContain('Katisha-Travel-Requirements-ZM-all-nationalities.pdf');
+    expect((res.body as Buffer).subarray(0, 4).toString()).toBe('%PDF');
   });
 });
 

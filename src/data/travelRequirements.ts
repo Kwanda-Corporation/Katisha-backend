@@ -41,28 +41,28 @@ export interface GroupInfo {
 export const NATIONALITY_GROUPS: GroupInfo[] = [
   {
     code: 'R',
-    label: 'Rwanda',
-    description: 'Rwandan citizens.',
+    label: 'Rwandan citizens',
+    description: 'For Rwandan nationals.',
   },
   {
     code: 'EAC',
-    label: 'East African (EAC)',
-    description: 'Burundi, DR Congo, Kenya, South Sudan, Tanzania and Uganda. Somalia is an EAC member but is treated separately by Kenya (eTA required).',
+    label: 'East African (EAC) citizens',
+    description: 'Burundi, DR Congo, Kenya, South Sudan, Tanzania, Uganda and Somalia.',
   },
   {
     code: 'SADC',
-    label: 'SADC / Southern Africa',
+    label: 'SADC / Southern African citizens',
     description: 'Angola, Botswana, Comoros, DR Congo, Eswatini, Lesotho, Madagascar, Malawi, Mauritius, Mozambique, Namibia, Seychelles, South Africa, Tanzania, Zambia and Zimbabwe.',
   },
   {
     code: 'AF',
-    label: 'Other African',
-    description: 'All other African nationalities, including West and North Africa.',
+    label: 'Other African citizens',
+    description: 'West, North and other African nationalities not covered by the EAC or SADC.',
   },
   {
     code: 'INT',
-    label: 'International',
-    description: 'All non-African nationalities: Europe, North America, Latin America, Asia, Middle East and Oceania.',
+    label: 'Non-African (international) citizens',
+    description: 'Europe, North America, Latin America, Asia, the Middle East and Oceania.',
   },
 ];
 
@@ -644,20 +644,20 @@ const ZAMBIA_RULES: DestRuleMap = {
   },
   AF: {
     visaNeeded: 'No',
-    howToGet: 'No application needed (visa exempt)',
+    howToGet: 'No application needed if visa exempt — otherwise pay ON ARRIVAL or apply online first',
     amount: '$0 (up to 90 days per year)',
     feeUsd: 0,
     yellowFever: 'Recommended',
-    notes: `About 167 countries are visa exempt (up to 90 days per year). If your nationality is not exempt, visa on arrival or online first: Single entry $50, double/multiple $80. ${ZAMBIA_FEES_NOTE} ${ZAMBIA_YF}`,
+    notes: `About 167 countries are visa exempt (up to 90 days per year). If your nationality is not exempt, you can pay on arrival or apply online first: Single entry $50, double/multiple $80. ${ZAMBIA_FEES_NOTE} ${ZAMBIA_YF}`,
     verify: true,
   },
   INT: {
     visaNeeded: 'No',
-    howToGet: 'No application needed (visa exempt)',
+    howToGet: 'No application needed if visa exempt — otherwise pay ON ARRIVAL or apply online first',
     amount: '$0 (up to 90 days per year)',
     feeUsd: 0,
     yellowFever: 'Recommended',
-    notes: `About 167 countries are visa exempt, including most of the EU, US and UK (up to 90 days per year). If your nationality is not exempt, visa on arrival or online first: Single entry $50, double/multiple $80. ${ZAMBIA_FEES_NOTE} ${ZAMBIA_YF}`,
+    notes: `About 167 countries are visa exempt, including most of the EU, US and UK (up to 90 days per year). If your nationality is not exempt, you can pay on arrival or apply online first: Single entry $50, double/multiple $80. ${ZAMBIA_FEES_NOTE} ${ZAMBIA_YF}`,
     verify: true,
   },
 };
@@ -669,7 +669,7 @@ const MALAWI_YF = 'Yellow fever certificate is required if arriving from a yello
 const MALAWI_RULES: DestRuleMap = {
   R: {
     visaNeeded: 'Yes',
-    howToGet: 'Apply online before travel or on arrival — confirm on evisa.gov.mw',
+    howToGet: 'Pay ON ARRIVAL or apply online before travel — confirm on evisa.gov.mw',
     amount: 'Fee depends on visa category — confirm on evisa.gov.mw',
     yellowFever: 'Recommended',
     notes: `[VERIFY] Sources conflict for Rwanda: visa-free vs e-visa required. Confirm on evisa.gov.mw before travel. ${MALAWI_VOA_NOTE} ${MALAWI_YF}`,

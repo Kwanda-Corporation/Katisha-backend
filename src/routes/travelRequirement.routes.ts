@@ -4,6 +4,7 @@ import {
   adminReset,
   adminUpsert,
   download,
+  getDestination,
   getOptions,
   lookup,
 } from '../controllers/TravelRequirementController';
@@ -14,6 +15,7 @@ const router = Router();
 // Public endpoints used by the booking wizard and My Trips.
 router.get('/options', getOptions);
 router.get('/lookup', lookup);
+router.get('/destination', getDestination);
 router.get('/download', download);
 
 // System admin configuration.

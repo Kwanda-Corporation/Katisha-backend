@@ -3,12 +3,16 @@ import { AuthRequest } from '../middlewares/auth';
 import { sendSuccess, sendError } from '../utils/response';
 import {
   getAdminMatrix,
+  getDestinationRequirements,
   getPublicOptions,
   lookupRequirements,
   resetOverride,
   upsertOverride,
 } from '../services/TravelRequirementService';
-import { generateTravelRequirementsPdf } from '../utils/pdfTravelRequirements';
+import {
+  generateDestinationRequirementsPdf,
+  generateTravelRequirementsPdf,
+} from '../utils/pdfTravelRequirements';
 
 /** GET /api/travel-requirements/options — public picker data. */
 export const getOptions = async (_req: Request, res: Response) => {
@@ -35,13 +39,44 @@ export const lookup = async (req: Request, res: Response) => {
   }
 };
 
-/** GET /api/travel-requirements/download?nationality=KE&destination=ZM — PDF. */
+/**
+ * GET /api/travel-requirements/destination?destination=ZM
+ * All nationality-group rules for a destination (used by the viewer now that
+ * the booking flow no longer asks for nationality).
+ */
+export const getDestination = async (req: Request, res: Response) => {
+  try {
+    const destination = String(req.query.destination || req.query.destinationCode || '').trim();
+    if (!destination) return sendError(res, 'Destination is required', 400);
+    const result = await getDestinationRequirements(destination);
+    if (!result.ok) return sendError(res, result.error, 400);
+    return sendSuccess(res, result.data);
+  } catch (error: any) {
+    return sendError(res, error?.message || 'Failed to load travel requirements', 500);
+  }
+};
+
+/**
+ * GET /api/travel-requirements/download?destination=ZM[&nationality=KE] — PDF.
+ * With a nationality it returns that traveller's personalised sheet; without
+ * one it returns the all-nationalities requirements for the destination.
+ */
 export const download = async (req: Request, res: Response) => {
   try {
     const nationality = String(req.query.nationality || req.query.nationalityCode || '').trim();
     const destination = String(req.query.destination || req.query.destinationCode || '').trim();
-    if (!nationality || !destination) {
-      return sendError(res, 'Nationality and destination are required', 400);
+    if (!destination) {
+      return sendError(res, 'Destination is required', 400);
+    }
+    if (!nationality) {
+      const result = await getDestinationRequirements(destination);
+      if (!result.ok) return sendError(res, result.error, 400);
+      const pdf = await generateDestinationRequirementsPdf(result.data);
+      const filename = `Katisha-Travel-Requirements-${result.data.destination.code}-all-nationalities.pdf`;
+      res.setHeader('Content-Type', 'application/pdf');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('Content-Length', String(pdf.length));
+      return res.send(pdf);
     }
     const result = await lookupRequirements(nationality, destination);
     if (!result.ok) return sendError(res, result.error, 400);

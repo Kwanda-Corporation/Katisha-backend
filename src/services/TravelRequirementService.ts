@@ -25,6 +25,8 @@ export interface PublicRequirement {
   passport: string;
   visaNeeded: 'No' | 'Yes' | 'Free';
   howToGet: string;
+  /** True when the traveller may pay for the visa/entry permission on arrival. */
+  payOnArrival: boolean;
   amount: string;
   feeUsd?: number | null;
   yellowFever: 'Required' | 'Recommended';
@@ -32,6 +34,28 @@ export interface PublicRequirement {
   notes?: string;
   verify: boolean;
   alsoCarry: string[];
+}
+
+/**
+ * Whether the rule explicitly allows paying for the visa/permit on arrival.
+ * Negated phrases ("no visa on arrival", "not available") must not count.
+ */
+export function allowsPayOnArrival(howToGet: string): boolean {
+  const h = String(howToGet || '').toLowerCase();
+  if (!h) return false;
+  if (
+    h.includes('no visa on arrival') ||
+    h.includes('not available') ||
+    h.includes('not offered')
+  ) {
+    return false;
+  }
+  return (
+    h.includes('pay on arrival') ||
+    h.includes('visa on arrival') ||
+    h.includes('entry pass issued on arrival') ||
+    h.includes('free entry pass on arrival')
+  );
 }
 
 export interface LookupResult {
@@ -128,6 +152,7 @@ function toPublicRequirement(rule: TravelRequirementRuleData): PublicRequirement
     passport: rule.passport,
     visaNeeded: rule.visaNeeded,
     howToGet: rule.howToGet,
+    payOnArrival: allowsPayOnArrival(rule.howToGet),
     amount: rule.amount,
     feeUsd: rule.feeUsd ?? null,
     yellowFever: rule.yellowFever,
@@ -171,18 +196,7 @@ export async function lookupRequirements(
     const fallback = defaultRuleFor(dest, fallbackGroup) || defaultRuleFor(dest, 'INT')!;
     const override = overrides.get(`${dest}:${fallbackGroup}`);
     const baseRule = mergeRule(fallback, override);
-    const merged: TravelRequirementRuleData = {
-      ...baseRule,
-      passport: exception.passport ?? baseRule.passport,
-      visaNeeded: exception.visaNeeded ?? baseRule.visaNeeded,
-      howToGet: exception.howToGet ?? baseRule.howToGet,
-      amount: exception.amount ?? baseRule.amount,
-      feeUsd: exception.feeUsd === undefined ? baseRule.feeUsd : exception.feeUsd,
-      yellowFever: exception.yellowFever ?? baseRule.yellowFever,
-      officialUrl: exception.officialUrl ?? destination.officialUrl,
-      notes: exception.notes ?? baseRule.notes,
-      verify: exception.verify === undefined ? baseRule.verify : exception.verify,
-    };
+    const merged = mergeExceptionRule(baseRule, exception, destination.officialUrl);
     return {
       ok: true,
       data: buildLookup(nationality, destination, merged, null, true, !!override),
@@ -256,6 +270,124 @@ function buildLookup(
     yellowFeverAdvice: YELLOW_FEVER_ADVICE,
     lastReviewedAt: REFERENCE_REVIEWED_AT,
     reviewNote: 'Defaults are reviewed at least every 3 months and whenever a country announces a change.',
+  };
+}
+
+export interface DestinationGroupRule {
+  group: NationalityGroup;
+  label: string;
+  description: string;
+  requirement: PublicRequirement;
+  isOverridden: boolean;
+}
+
+export interface DestinationExceptionRule {
+  nationalityCodes: string[];
+  nationalityNames: string;
+  requirement: PublicRequirement;
+}
+
+export interface DestinationRequirementsResult {
+  destination: {
+    code: string;
+    name: string;
+    flag: string;
+    officialUrl: string;
+  };
+  groups: DestinationGroupRule[];
+  exceptions: DestinationExceptionRule[];
+  alsoCarry: string[];
+  disclaimer: string;
+  yellowFeverAdvice: string;
+  lastReviewedAt: string;
+  reviewNote: string;
+}
+
+function mergeExceptionRule(
+  baseRule: TravelRequirementRuleData,
+  exception: (typeof NATIONALITY_EXCEPTIONS)[number],
+  destinationOfficialUrl: string,
+): TravelRequirementRuleData {
+  return {
+    ...baseRule,
+    passport: exception.passport ?? baseRule.passport,
+    visaNeeded: exception.visaNeeded ?? baseRule.visaNeeded,
+    howToGet: exception.howToGet ?? baseRule.howToGet,
+    amount: exception.amount ?? baseRule.amount,
+    feeUsd: exception.feeUsd === undefined ? baseRule.feeUsd : exception.feeUsd,
+    yellowFever: exception.yellowFever ?? baseRule.yellowFever,
+    officialUrl: exception.officialUrl ?? destinationOfficialUrl,
+    notes: exception.notes ?? baseRule.notes,
+    verify: exception.verify === undefined ? baseRule.verify : exception.verify,
+  };
+}
+
+/**
+ * All-group view for a destination. Used by the travel requirements viewer
+ * and PDF now that booking no longer asks for nationality: shows what applies
+ * to every nationality group (plus nationality-specific exceptions).
+ */
+export async function getDestinationRequirements(
+  destinationCodeInput?: string | null,
+): Promise<{ ok: true; data: DestinationRequirementsResult } | { ok: false; error: string }> {
+  const destination = destinationByCode(destinationCodeInput);
+  if (!destination) return { ok: false, error: 'Please choose a valid destination country' };
+  const dest = destination.code;
+  const overrides = await loadOverrides();
+
+  const groups: DestinationGroupRule[] = GROUP_ORDER.map((group) => {
+    const base = defaultRuleFor(dest, group) || defaultRuleFor(dest, 'INT')!;
+    const override = overrides.get(`${dest}:${group}`);
+    const effective = mergeRule(base, override);
+    const info = NATIONALITY_GROUPS.find((g) => g.code === group);
+    return {
+      group,
+      label: info?.label || group,
+      description: info?.description || '',
+      requirement: toPublicRequirement({
+        ...effective,
+        officialUrl: effective.officialUrl || destination.officialUrl,
+      }),
+      isOverridden: !!override,
+    };
+  });
+
+  const exceptions: DestinationExceptionRule[] = NATIONALITY_EXCEPTIONS
+    .filter((ex) => ex.destinationCode === dest)
+    .map((ex) => {
+      const fallbackGroup: NationalityGroup = 'INT';
+      const base = mergeRule(
+        defaultRuleFor(dest, fallbackGroup) || defaultRuleFor(dest, 'INT')!,
+        overrides.get(`${dest}:${fallbackGroup}`),
+      );
+      const merged = mergeExceptionRule(base, ex, destination.officialUrl);
+      const names = ex.nationalityCodes
+        .map((code) => nationalityByCode(code)?.name || code)
+        .join(', ');
+      return {
+        nationalityCodes: ex.nationalityCodes,
+        nationalityNames: names,
+        requirement: toPublicRequirement(merged),
+      };
+    });
+
+  return {
+    ok: true,
+    data: {
+      destination: {
+        code: destination.code,
+        name: destination.name,
+        flag: destination.flag,
+        officialUrl: destination.officialUrl,
+      },
+      groups,
+      exceptions,
+      alsoCarry: DEFAULT_ALSO_CARRY,
+      disclaimer: DISCLAIMER,
+      yellowFeverAdvice: YELLOW_FEVER_ADVICE,
+      lastReviewedAt: REFERENCE_REVIEWED_AT,
+      reviewNote: 'Defaults are reviewed at least every 3 months and whenever a country announces a change.',
+    },
   };
 }
 
