@@ -275,66 +275,122 @@ export async function generateDestinationRequirementsPdf(
     );
   y += 66;
 
-  // Every nationality group
-  for (const group of data.groups) {
-    const r = group.requirement;
-    ensureSpace(64);
+  type GroupItem = DestinationRequirementsResult['groups'][number];
+  const groups = data.groups;
+  const labelsWhere = (test: (r: GroupItem['requirement']) => boolean) =>
+    groups
+      .filter((g) => test(g.requirement))
+      .map((g) => g.label)
+      .join(', ');
+  const byValue = (pick: (r: GroupItem['requirement']) => string) => {
+    const map = new Map<string, string[]>();
+    for (const g of groups) {
+      const value = clean((pick(g.requirement) || '').trim());
+      if (!value) continue;
+      const arr = map.get(value) || [];
+      arr.push(g.label);
+      map.set(value, arr);
+    }
+    return Array.from(map.entries());
+  };
 
-    doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(12)
-      .text(clean(group.label), 50, y, { width: pageWidth });
+  const section = (num: number, title: string) => {
+    ensureSpace(36);
+    doc.fillColor(BLUE).font('Helvetica-Bold').fontSize(11)
+      .text(`${num}. ${title}`, 50, y, { width: pageWidth });
+    y += 16;
+  };
+  const row = (value: string, appliesTo?: string) => {
+    const text = clean(value);
+    const h = doc.font('Helvetica').fontSize(9.5)
+      .heightOfString(text, { width: pageWidth - 14, lineGap: 1 });
+    ensureSpace(h + 4);
+    doc.fillColor(DARK).font('Helvetica').fontSize(9.5)
+      .text(text, 50, y, { width: pageWidth - 14, lineGap: 1 });
+    y += h + 2;
+    if (appliesTo) {
+      const t = clean(`Applies to: ${appliesTo}`);
+      const ah = doc.font('Helvetica-Oblique').fontSize(8)
+        .heightOfString(t, { width: pageWidth - 14, lineGap: 1 });
+      ensureSpace(ah + 4);
+      doc.fillColor(GRAY).font('Helvetica-Oblique').fontSize(8)
+        .text(t, 50, y, { width: pageWidth - 14, lineGap: 1 });
+      y += ah + 2;
+    }
+    y += 7;
+  };
+
+  // 1. Passport
+  section(1, 'Passport');
+  const passportRows = byValue((r) => r.passport);
+  for (const [value, labels] of passportRows) {
+    row(value, passportRows.length > 1 ? labels.join(', ') : undefined);
+  }
+
+  // 2. Visa needed?
+  section(2, 'Visa needed?');
+  const visaBuckets = [
+    { title: 'No visa required', labels: labelsWhere((r) => r.visaNeeded === 'No') },
+    { title: 'Free visa / free entry', labels: labelsWhere((r) => r.visaNeeded === 'Free') },
+    { title: 'Visa required - pay on arrival', labels: labelsWhere((r) => r.visaNeeded === 'Yes' && !!r.payOnArrival) },
+    { title: 'Visa required - apply before travel', labels: labelsWhere((r) => r.visaNeeded === 'Yes' && !r.payOnArrival) },
+  ].filter((b) => b.labels.length > 0);
+  for (const bucket of visaBuckets) {
+    row(bucket.title, bucket.labels);
+  }
+
+  // 3. How to get it
+  section(3, 'How to get it');
+  const howRows = byValue((r) => r.howToGet);
+  for (const [value, labels] of howRows) {
+    row(value, howRows.length > 1 ? labels.join(', ') : undefined);
+  }
+
+  // 4. Amount
+  section(4, 'Amount (USD unless stated)');
+  const amountRows = byValue((r) => r.amount);
+  for (const [value, labels] of amountRows) {
+    row(value, amountRows.length > 1 ? labels.join(', ') : undefined);
+  }
+
+  // 5. Yellow fever certificate
+  section(5, 'Yellow fever certificate');
+  const yfBuckets = [
+    { title: 'Required', labels: labelsWhere((r) => r.yellowFever === 'Required') },
+    { title: 'Recommended', labels: labelsWhere((r) => r.yellowFever === 'Recommended') },
+  ].filter((b) => b.labels.length > 0);
+  for (const bucket of yfBuckets) {
+    row(bucket.title, bucket.labels);
+  }
+
+  // Notes (unique notes with who they apply to)
+  const noteRows = byValue((r) => r.notes || '');
+  if (noteRows.length > 0) {
+    ensureSpace(28);
+    doc.fillColor(DARK).font('Helvetica-Bold').fontSize(10)
+      .text('Notes', 50, y, { width: pageWidth });
     y += 15;
-    if (group.description) {
-      const desc = clean(group.description);
-      const dh = doc.font('Helvetica').fontSize(8.5).heightOfString(desc, { width: pageWidth, lineGap: 1 });
-      ensureSpace(dh + 4);
-      doc.fillColor(GRAY).font('Helvetica').fontSize(8.5)
-        .text(desc, 50, y, { width: pageWidth, lineGap: 1 });
-      y += dh + 4;
+    for (const [value, labels] of noteRows) {
+      row(value, noteRows.length > 1 ? labels.join(', ') : undefined);
     }
+  }
 
-    const items: Array<[string, string]> = [
-      ['Passport', r.passport],
-      ['Visa needed?', visaSummary(r.visaNeeded, r.payOnArrival)],
-      ['How to get it', r.howToGet],
-      ['Amount (USD unless stated)', r.amount],
-      ['Yellow fever certificate', r.yellowFever],
-    ];
-
-    for (const [label, value] of items) {
-      const text = clean(value);
-      const valueHeight = doc.font('Helvetica').fontSize(9.5)
-        .heightOfString(text, { width: pageWidth - 140, lineGap: 1 });
-      ensureSpace(Math.max(15, valueHeight + 4));
-      doc.fillColor(GRAY).font('Helvetica-Bold').fontSize(8)
-        .text(clean(label), 50, y, { width: 135 });
-      doc.fillColor(DARK).font('Helvetica').fontSize(9.5)
-        .text(text, 190, y, { width: pageWidth - 140, lineGap: 1 });
-      y += Math.max(14, valueHeight + 3);
-    }
-
-    if (r.verify) {
-      const flag =
-        '[VERIFY] Some details for this group may change or had conflicting sources - confirm on the official website before travel.';
-      const fh = doc.font('Helvetica-Oblique').fontSize(8)
-        .heightOfString(flag, { width: pageWidth, lineGap: 1 });
-      ensureSpace(fh + 4);
-      doc.fillColor(RED).font('Helvetica-Oblique').fontSize(8)
-        .text(flag, 50, y, { width: pageWidth, lineGap: 1 });
-      y += fh + 4;
-    }
-
-    y += 8;
-    if (y < bottomLimit() - 4) {
-      doc.moveTo(50, y).lineTo(50 + pageWidth, y).lineWidth(0.5).strokeColor('#E2E8F0').stroke();
-      y += 12;
-    }
+  if (groups.some((g) => g.requirement.verify)) {
+    const flag =
+      '[VERIFY] Some details may change or had conflicting sources - confirm on the official website before travel.';
+    const fh = doc.font('Helvetica-Oblique').fontSize(8)
+      .heightOfString(flag, { width: pageWidth, lineGap: 1 });
+    ensureSpace(fh + 6);
+    doc.fillColor(RED).font('Helvetica-Oblique').fontSize(8)
+      .text(flag, 50, y, { width: pageWidth, lineGap: 1 });
+    y += fh + 8;
   }
 
   // Nationality-specific exceptions
   if (data.exceptions.length > 0) {
     ensureSpace(28);
     doc.fillColor(DARK).font('Helvetica-Bold').fontSize(10)
-      .text('Nationality-specific exceptions', 50, y, { width: pageWidth });
+      .text('Specific nationality exceptions', 50, y, { width: pageWidth });
     y += 16;
     for (const ex of data.exceptions) {
       const r = ex.requirement;
