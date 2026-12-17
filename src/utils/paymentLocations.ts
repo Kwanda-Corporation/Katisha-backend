@@ -109,11 +109,25 @@ export function normalizePhoneForCountry(
   phone: string,
   prefix: string,
 ): string {
-  let digits = String(phone || '').replace(/\D/g, '');
+  const raw = String(phone || '').trim();
+  let digits = raw.replace(/\D/g, '');
   if (!digits) return '';
+  // A number sent with an explicit international prefix (e.g. `+39 335...`
+  // from the web/Flutter country picker) already carries its country code.
+  // Never prepend the fallback/selected-country prefix to it, otherwise a
+  // non-Rwandan cash booking gets mangled into `25039...`.
+  if (raw.startsWith('+')) return digits;
+  if (digits.startsWith('00')) return digits.slice(2);
   if (digits.startsWith(prefix)) return digits;
   if (digits.startsWith('0')) digits = digits.slice(1);
   return `${prefix}${digits}`;
+}
+
+/** Calling prefix (no '+') for a country when it is in the payment catalogue. */
+export function dialPrefixForCountry(code: string): string {
+  const target = normalizeCountryCode(code);
+  if (!target) return '';
+  return FALLBACK_COUNTRIES.find((country) => country.code === target)?.prefix || '';
 }
 
 /** Guess the country from an international phone number's prefix. */

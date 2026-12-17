@@ -27,6 +27,7 @@ import {
   convertFromRwf,
   countryFromLocale,
   countryFromPhone,
+  dialPrefixForCountry,
   fxTable,
   methodForProvider,
   normalizeCountryCode,
@@ -349,7 +350,7 @@ export async function createBooking(req: AuthRequest, res: Response) {
 
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
-    const phonePrefix = providerSelection?.country.prefix || '250';
+    const phonePrefix = providerSelection?.country.prefix || dialPrefixForCountry(requestedCountry) || '250';
     const resolvedProvider = isCash ? undefined : providerSelection?.provider.provider;
     const resolvedMethod = isCash
       ? 'cash'
@@ -811,7 +812,7 @@ export async function createGuestBooking(req: AuthRequest, res: Response) {
 
     const paymentCountryCode = providerSelection?.country.code || requestedCountry;
     const paymentCurrency = providerSelection?.provider.currency || 'RWF';
-    const phonePrefix = providerSelection?.country.prefix || '250';
+    const phonePrefix = providerSelection?.country.prefix || dialPrefixForCountry(requestedCountry) || '250';
     const resolvedProvider = isCash ? undefined : providerSelection?.provider.provider;
     const resolvedMethod = isCash
       ? 'cash'
