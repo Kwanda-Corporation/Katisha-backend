@@ -240,8 +240,6 @@ function localPlaceMatches(query: string, limit: number): PlaceSuggestion[] {
 
 const mapboxProvider: RoutingProvider = {
   async directions(waypoints: LngLat[]): Promise<DrivingRoute> {
-    const token = accessToken();
-    if (!token) throw new RoutingUnavailableError('Mapbox token is not configured');
     if (!Array.isArray(waypoints) || waypoints.length < 2 || !waypoints.every(isValidLngLat)) {
       throw new RoutingUnavailableError('At least two valid waypoints are required');
     }
@@ -250,6 +248,20 @@ const mapboxProvider: RoutingProvider = {
     const cacheKey = crypto.createHash('sha1').update(coords).digest('hex');
     const cached = routeCache.get(cacheKey);
     if (cached) return cached;
+
+    // Demo/test fallback mode: compute routes analytically and skip Mapbox
+    // Directions entirely. Calling Mapbox for every candidate trip made live
+    // search slow and time out on a small free instance; these routes are
+    // instant, cached and deterministic. Only enabled with
+    // ROUTING_ALLOW_STRAIGHT_LINE_FALLBACK=true (never in tests/production).
+    if (ALLOW_STRAIGHT_LINE_FALLBACK) {
+      const rough = straightLineRoute(waypoints);
+      routeCache.set(cacheKey, rough);
+      return rough;
+    }
+
+    const token = accessToken();
+    if (!token) throw new RoutingUnavailableError('Mapbox token is not configured');
 
     // When Mapbox is unreachable (timeouts are common on slow networks) don't
     // make every taxi search wait for another full timeout: fail fast for a
