@@ -635,7 +635,20 @@ export async function forgotPassword(req: Request, res: Response) {
     user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
     await user.save();
 
-    await sendEmail(email, 'Your Katisha password reset code', buildResetEmail(user.name, resetCode));
+    const sent = await sendEmail(email, 'Your Katisha password reset code', buildResetEmail(user.name, resetCode));
+    if (!sent) {
+      if (env.nodeEnv === 'production') {
+        // Never leave a live reset code behind when its email could not be sent.
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+        return sendError(res, 'Could not send the reset email right now. Please try again later.', 502);
+      }
+      // Local development convenience (SMTP not configured / rejected): keep the
+      // code valid and print it in the API console instead of emailing it.
+      console.warn(`[auth] Reset email could not be sent. Development code for ${email}: ${resetCode}`);
+      return sendSuccess(res, { email, devCodeLogged: true }, 'If the email exists, a reset code has been sent');
+    }
 
     return sendSuccess(res, { email }, 'If the email exists, a reset code has been sent');
   } catch (error: any) {

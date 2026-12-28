@@ -68,6 +68,10 @@ export const env = {
     sandboxBaseUrl: process.env.PAWAPAY_SANDBOX_BASE_URL || 'https://api.sandbox.pawapay.io',
     productionBaseUrl: process.env.PAWAPAY_PRODUCTION_BASE_URL || 'https://api.pawapay.io',
   },
+  /** Mapbox server-side token: Directions (ETA/detour) + Geocoding (place search). */
+  mapbox: {
+    accessToken: process.env.MAPBOX_ACCESS_TOKEN || '',
+  },
   uploadDir: process.env.UPLOAD_DIR || './uploads',
   maxFileSizeMB: parseInt(process.env.MAX_FILE_SIZE_MB || '10', 10),
   frontendUrl: process.env.FRONTEND_URL || 'http://localhost:5173',

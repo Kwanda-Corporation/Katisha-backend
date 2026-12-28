@@ -68,13 +68,22 @@ export class PaymentService {
     country?: string;
     /** RWF value of one unit of `currency`, for reporting. */
     fxRate?: number;
-    bookingId: string;
+    /** Bus booking being paid (absent for taxi collections). */
+    bookingId?: string;
+    /** Taxi booking being paid (absent for bus collections). */
+    taxiBookingId?: string;
   }): Promise<{ payment: any; depositId: string }> {
     const depositId = uuidv4();
     const provider = params.provider || PROVIDER_MAP[params.method] || PROVIDER_MAP.mom;
+    if (!params.bookingId && !params.taxiBookingId) {
+      throw new Error('A booking id is required to initiate a collection');
+    }
 
     const payment = await Payment.create({
       booking: params.bookingId,
+      taxiBooking: params.taxiBookingId,
+      purpose: params.taxiBookingId ? 'taxi' : 'bus',
+      kind: 'collection',
       amount: params.amount,
       currency: params.currency,
       country: params.country,
@@ -84,7 +93,7 @@ export class PaymentService {
       status: 'pending',
       provider,
       depositId,
-      clientReference: `BOK-${params.bookingId.slice(-8)}`,
+      clientReference: `BOK-${String(params.bookingId ?? params.taxiBookingId).slice(-8)}`,
     });
 
     if (env.paymentEnv === 'development') {
@@ -202,6 +211,59 @@ export class PaymentService {
       return { payoutId };
     } catch (error: any) {
       throw new Error(errorMessage(error, 'Batch payout initiation failed'));
+    }
+  }
+
+  /**
+   * Sends a refund back to the passenger's mobile-money number as a pawaPay
+   * payout (same rail as agency settlements — a separate, directly supported
+   * payout from the platform wallet). The payout id is generated here and
+   * stored on the Refund so the sweeper can verify it later.
+   *
+   * `completed` is true when the provider confirms synchronously (or in the
+   * local development simulation); otherwise the payout is in flight and must
+   * be confirmed with `verifyPayout(refund.providerRefundId)`.
+   */
+  async initiateRefundPayout(params: {
+    refundId: string;
+    amount: number;
+    currency?: string;
+    phoneNumber: string;
+    method?: string;
+    provider?: string;
+  }): Promise<{ payoutId: string; completed: boolean }> {
+    const payoutId = uuidv4();
+    if (env.paymentEnv === 'development') {
+      return { payoutId: `SIM-RF-${Date.now()}`, completed: true };
+    }
+    const provider =
+      params.provider || PROVIDER_MAP[params.method || 'mom'] || PROVIDER_MAP.mom;
+    try {
+      const response = await this.http.post('/v2/payouts', {
+        payoutId,
+        amount: Number(params.amount).toFixed(0),
+        currency: params.currency || 'RWF',
+        recipient: {
+          type: 'MMO',
+          accountDetails: {
+            phoneNumber: toMsisdn(params.phoneNumber),
+            provider,
+          },
+        },
+        customerMessage: 'Katisha Refund',
+        metadata: [{ refundId: params.refundId }],
+      });
+      const status = response.data?.status;
+      if (status && status !== 'ACCEPTED' && status !== 'COMPLETED') {
+        const reason = response.data?.failureReason;
+        throw new Error(
+          `Refund payout rejected by pawaPay (${reason?.failureCode || status}): ` +
+            `${reason?.failureMessage || 'No failure message'}`,
+        );
+      }
+      return { payoutId, completed: status === 'COMPLETED' };
+    } catch (error: any) {
+      throw new Error(errorMessage(error, 'Refund payout initiation failed'));
     }
   }
 

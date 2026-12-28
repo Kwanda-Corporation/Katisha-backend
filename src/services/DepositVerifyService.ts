@@ -105,6 +105,13 @@ export async function applyCallbackStatus(
   const payment = await Payment.findOne({ depositId });
   if (!payment) return 'unknown';
 
+  // Taxi collections settle on the TaxiBooking/TaxiPayment pair instead of Booking.
+  if (payment.taxiBooking) {
+    const { applyTaxiDepositStatus } = await import('./TaxiPaymentService');
+    return applyTaxiDepositStatus(payment, status);
+  }
+
+  if (!payment.booking) return 'unknown';
   const booking = await Booking.findById(payment.booking);
   if (!booking) return 'unknown';
 

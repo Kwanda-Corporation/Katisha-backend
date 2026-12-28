@@ -17,3 +17,10 @@ export function generateBookingRef(): string {
   const random = crypto.randomBytes(4).toString('hex').toUpperCase();
   return `${prefix}-${timestamp}-${random}`;
 }
+
+/** Taxi booking reference (e.g. TXI-M9X2K-7F3A1C90). */
+export function generateTaxiBookingRef(): string {
+  const timestamp = Date.now().toString(36).toUpperCase().slice(-5);
+  const random = crypto.randomBytes(4).toString('hex').toUpperCase();
+  return `TXI-${timestamp}-${random}`;
+}

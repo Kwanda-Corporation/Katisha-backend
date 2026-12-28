@@ -17,6 +17,7 @@ import accountingRoutes from './accounting.routes';
 import seoRoutes from './seo.routes';
 import promoterRoutes from './promoter.routes';
 import travelRequirementRoutes from './travelRequirement.routes';
+import taxiRoutes from './taxi.routes';
 
 const router = Router();
 
@@ -38,5 +39,6 @@ router.use('/accounting', accountingRoutes);
 router.use('/seo', seoRoutes);
 router.use('/promoter', promoterRoutes);
 router.use('/travel-requirements', travelRequirementRoutes);
+router.use('/taxi', taxiRoutes);
 
 export default router;

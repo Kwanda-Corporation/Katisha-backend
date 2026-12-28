@@ -1,7 +1,16 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
 export interface IPayment extends Document {
-  booking: mongoose.Types.ObjectId;
+  /** Bus booking this payment belongs to (absent for taxi payments). */
+  booking?: mongoose.Types.ObjectId;
+  /** Taxi booking this payment belongs to (absent for bus payments). */
+  taxiBooking?: mongoose.Types.ObjectId;
+  /** Which product the payment is for. Defaults to `bus` for legacy rows. */
+  purpose: 'bus' | 'taxi';
+  /** Collection from the passenger, or a refund sent back to them. */
+  kind: 'collection' | 'refund';
+  /** For refunds: the original collection payment. */
+  parentPayment?: mongoose.Types.ObjectId;
   /** Amount in `currency` (local payment currency). */
   amount: number;
   currency: string;
@@ -24,7 +33,11 @@ export interface IPayment extends Document {
 
 const paymentSchema = new Schema<IPayment>(
   {
-    booking: { type: Schema.Types.ObjectId, ref: 'Booking', required: true },
+    booking: { type: Schema.Types.ObjectId, ref: 'Booking' },
+    taxiBooking: { type: Schema.Types.ObjectId, ref: 'TaxiBooking' },
+    purpose: { type: String, enum: ['bus', 'taxi'], default: 'bus' },
+    kind: { type: String, enum: ['collection', 'refund'], default: 'collection' },
+    parentPayment: { type: Schema.Types.ObjectId, ref: 'Payment' },
     amount: { type: Number, required: true, min: 0 },
     currency: { type: String, default: 'RWF' },
     country: { type: String },
@@ -43,6 +56,8 @@ const paymentSchema = new Schema<IPayment>(
 );
 
 paymentSchema.index({ booking: 1 });
+paymentSchema.index({ taxiBooking: 1, kind: 1 });
+paymentSchema.index({ parentPayment: 1 });
 paymentSchema.index({ depositId: 1 });
 paymentSchema.index({ status: 1 });
 

@@ -92,6 +92,47 @@ export const SEED_SETTINGS: SeedSetting[] = [
     value: true,
     description: 'Master switch for automated promoter payout execution.',
   },
+  /* ---- Taxi (intercity) booking rules, all editable in SystemSetting ---- */
+  {
+    key: 'taxi_max_detour_km',
+    value: 2,
+    description: 'Taxi: maximum detour (km) allowed between the trip route and a passenger pickup/drop-off for live booking',
+  },
+  {
+    key: 'taxi_accept_window_live_sec',
+    value: 600,
+    description: 'Taxi: seconds a driver has to accept or reject a live (car-on-the-road) request (10 minutes)',
+  },
+  {
+    key: 'taxi_accept_window_scheduled_sec',
+    value: 600,
+    description: 'Taxi: seconds a driver has to accept or reject a scheduled request (10 minutes)',
+  },
+  {
+    key: 'taxi_location_stale_sec',
+    value: 60,
+    description: 'Taxi: driver location older than this many seconds is stale and cannot back a live booking',
+  },
+  {
+    key: 'taxi_commission_rate',
+    value: 10,
+    description: 'Taxi: Katisha commission as a percentage of the taxi fare (driver receives the rest)',
+  },
+  {
+    key: 'taxi_auto_complete_radius_m',
+    value: 250,
+    description: 'Taxi: a started ride auto-completes when the shared car location is within this many metres of the passenger destination',
+  },
+  {
+    key: 'taxi_free_cancel_before_min',
+    value: 60,
+    description: 'Taxi: scheduled trips can be cancelled for a refund up to this many minutes before pickup',
+  },
+  {
+    key: 'taxi_driver_arrival_wait_min',
+    value: 10,
+    description: 'Taxi: how long the driver waits at the pickup point before a passenger can be marked as a no-show',
+  },
 ];
 
 /** Announcements shown in the website top banner; the latest active one wins. */

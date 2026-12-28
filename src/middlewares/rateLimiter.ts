@@ -64,9 +64,32 @@ export const sitemapRateLimiter = isTest ? noopLimiter : rateLimit({
   legacyHeaders: false,
 });
 
+export const mobilePayLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 20,
+  message: { ok: false, message: 'Too many mobile money attempts. Please wait a little and try again.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+export const driverApplyLimiter = isTest ? noopLimiter : rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: 15,
+  message: { ok: false, message: 'Too many driver application attempts. Try again in an hour.' },
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+
+// Local development can raise the global API budget (e.g. a phone using the
+// same IP as the demo heartbeat/seeding scripts). Production keeps 100/min.
+const envPositiveInt = (name: string, fallback: number): number => {
+  const value = Number(process.env[name]);
+  return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback;
+};
+
 export const apiLimiter = isTest ? noopLimiter : rateLimit({
   windowMs: 60 * 1000,
-  max: 100,
+  max: envPositiveInt('API_RATE_LIMIT_MAX', 100),
   message: { success: false, message: 'Too many requests, please try again later' },
   standardHeaders: true,
   legacyHeaders: false,

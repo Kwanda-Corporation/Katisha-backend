@@ -1,8 +1,10 @@
 import { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
+import mongoose from 'mongoose';
 import User from '../models/User';
+import TaxiBooking from '../models/TaxiBooking';
 import { verifyAccessToken } from '../utils/jwt';
-import { pushForUserEvent, pushToAgencyAgents } from './PushService';
+import { pushForUserEvent, pushToAgencyAgents, sendPushToUser } from './PushService';
 
 let io: Server | null = null;
 
@@ -52,6 +54,78 @@ export function initSocket(httpServer: HttpServer) {
       socket.join(`agency:${user.agency}`);
     }
     socket.join(`user:${user.userId}`);
+
+    // In-app voice calls: relay WebRTC signalling (invite / ringing / accept /
+    // decline / end) to the other participant of the booking, and wake a
+    // backgrounded app with a high-priority push on the initial invite.
+    socket.on('taxi:call:signal', async (payload: any, ack?: (res: any) => void) => {
+      const reply = (res: any) => {
+        if (typeof ack === 'function') ack(res);
+      };
+      try {
+        const bookingId = String(payload?.bookingId || '');
+        const callId = String(payload?.callId || '').slice(0, 80);
+        const kind = String(payload?.kind || '');
+        const allowedKinds = ['invite', 'ringing', 'accept', 'offer', 'ice', 'decline', 'end', 'busy'];
+        if (!bookingId || !callId || !allowedKinds.includes(kind) || !mongoose.isValidObjectId(bookingId)) {
+          return reply({ ok: false, error: 'Invalid call signal' });
+        }
+        const booking = await TaxiBooking.findById(bookingId).select('passenger driver status');
+        if (!booking) return reply({ ok: false, error: 'Booking not found' });
+
+        const userId = String(user.userId);
+        let toId: string;
+        let toRole: 'passenger' | 'driver';
+        if (String(booking.driver) === userId) {
+          toId = String(booking.passenger);
+          toRole = 'passenger';
+        } else if (String(booking.passenger) === userId) {
+          toId = String(booking.driver);
+          toRole = 'driver';
+        } else {
+          return reply({ ok: false, error: 'Not a participant of this ride' });
+        }
+        // Hang-up signals must always reach the other side, even if the ride
+        // was just completed/cancelled while a call was still up.
+        const teardownKinds = ['decline', 'end', 'busy'];
+        if (
+          !teardownKinds.includes(kind) &&
+          !['confirmed', 'driver_arrived', 'passenger_onboard', 'in_progress'].includes(booking.status)
+        ) {
+          return reply({ ok: false, error: 'This ride is not active' });
+        }
+
+        const fromRole = toRole === 'passenger' ? 'driver' : 'passenger';
+        const relay = {
+          bookingId,
+          callId,
+          kind,
+          from: userId,
+          fromRole,
+          data: payload?.data ?? null,
+          at: new Date().toISOString(),
+        };
+        if (io) io.to(`user:${toId}`).emit('taxi:call:signal', relay);
+
+        if (kind === 'invite') {
+          let callerName = '';
+          try {
+            const caller = await User.findById(userId).select('name').lean();
+            callerName = (caller as any)?.name || '';
+          } catch {}
+          void sendPushToUser(toId, {
+            title: 'Incoming call',
+            body: `${callerName || (fromRole === 'driver' ? 'Your driver' : 'Your passenger')} is calling…`,
+            type: 'taxi_call_invite',
+            entityId: bookingId,
+            data: { bookingId, callId, callerName, callerRole: fromRole, from: userId },
+          });
+        }
+        return reply({ ok: true });
+      } catch (err) {
+        return reply({ ok: false, error: (err as Error).message || 'Call signal failed' });
+      }
+    });
 
     socket.on('disconnect', () => {
       console.log(`[Socket] ${user.role} disconnected: ${user.userId}`);

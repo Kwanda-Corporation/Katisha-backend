@@ -18,6 +18,7 @@ import { startPayoutReconciler, stopPayoutReconciler, loadPayoutPin } from './se
 import { startDepositVerifier, stopDepositVerifier } from './services/DepositVerifyService';
 import { startAgentReminderService, stopAgentReminderService } from './services/AgentReminderService';
 import { startPromoterPayoutScheduler, stopPromoterPayoutScheduler } from './services/PayoutCommissionService';
+import { startTaxiSweeper, stopTaxiSweeper } from './services/TaxiSweeperService';
 import pawaPayRoutes from './routes/pawapay.routes';
 import { apiLimiter } from './middlewares/rateLimiter';
 import { validateInput } from './middlewares/validate';
@@ -141,6 +142,8 @@ async function start() {
   startDepositVerifier();
   startAgentReminderService();
   startPromoterPayoutScheduler();
+  // Expire unanswered taxi requests, release their seats and confirm refunds.
+  startTaxiSweeper();
 
 
   httpServer.listen(env.port, () => {
@@ -161,6 +164,7 @@ async function shutdown(signal: string) {
     stopDepositVerifier();
     stopAgentReminderService();
     stopPromoterPayoutScheduler();
+    stopTaxiSweeper();
     closeSocket();
     httpServer.close();
     await mongoose.disconnect();

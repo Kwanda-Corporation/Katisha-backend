@@ -6,13 +6,13 @@ export interface IUser extends Document {
   password: string;
   name: string;
   phone: string;
-  role: 'user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent' | 'promoter';
+  role: 'user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent' | 'promoter' | 'driver';
   /**
    * Every role granted to this account. `role` remains the legacy single-value
    * field and is kept in sync as the "primary" role so existing queries,
    * filters and admin UIs keep working. Authorization reads this array.
    */
-  roles: ('user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent' | 'promoter')[];
+  roles: ('user' | 'agency_admin' | 'agent' | 'system_admin' | 'pickup_agent' | 'promoter' | 'driver')[];
   language: string;
   isActive: boolean;
   refreshToken?: string;
@@ -59,6 +59,8 @@ export const USER_ROLES = [
   'system_admin',
   'pickup_agent',
   'promoter',
+  // Independent taxi drivers (onboarding + approval live on DriverProfile).
+  'driver',
 ] as const;
 
 export type UserRole = (typeof USER_ROLES)[number];

@@ -14,3 +14,10 @@ export { default as AuditLog } from './AuditLog';
 export { default as PromoterPayout } from './PromoterPayout';
 export { default as PayoutPin } from './PayoutPin';
 export { default as Announcement } from './Announcement';
+/* ---- Taxi ---- */
+export { default as DriverProfile } from './DriverProfile';
+export { default as Vehicle } from './Vehicle';
+export { default as TaxiTrip } from './TaxiTrip';
+export { default as TaxiBooking } from './TaxiBooking';
+export { default as TaxiMessage } from './TaxiMessage';
+export { default as Refund } from './Refund';

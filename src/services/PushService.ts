@@ -39,6 +39,8 @@ type PushPayload = {
  * and may drop the notification's sound/importance or fail to show it at all.
  */
 const ANDROID_CHANNEL_ID = 'Katisha_booking_alerts_v2';
+/** High-importance channel for taxi rider/driver alerts (arrival, chat, calls). */
+const ANDROID_TAXI_CHANNEL_ID = 'Katisha_taxi_alerts_v1';
 /** Loud, pinned channel used for alerts the field agent must act on. */
 const ANDROID_AGENT_CHANNEL_ID = 'Katisha_agent_alerts_v3';
 const ANDROID_ICON = 'ic_stat_katisha';
@@ -202,34 +204,55 @@ export async function sendPushToUser(userId: string, payload: PushPayload): Prom
     if (payload.entityId) data.entity_id = payload.entityId;
 
     const actionRequired = ACTION_REQUIRED_TYPES.has(payload.type ?? '');
+    const isTaxi = (payload.type ?? '').startsWith('taxi');
+    const channelId = actionRequired
+      ? ANDROID_AGENT_CHANNEL_ID
+      : isTaxi
+        ? ANDROID_TAXI_CHANNEL_ID
+        : ANDROID_CHANNEL_ID;
+    // Incoming-call invites are delivered data-only so the app's background
+    // handler can show the CallKit incoming-call UI instead of a plain
+    // notification banner (which would otherwise duplicate the call screen).
+    const isCallInvite = payload.type === 'taxi_call_invite';
     const message: MulticastMessage = {
       tokens,
-      notification: { title: payload.title, body: payload.body },
+      ...(isCallInvite ? {} : { notification: { title: payload.title, body: payload.body } }),
       data,
       android: {
         priority: 'high',
-        notification: {
-          channelId: actionRequired ? ANDROID_AGENT_CHANNEL_ID : ANDROID_CHANNEL_ID,
-          icon: ANDROID_ICON,
-          color: BRAND_COLOR,
-          sound: 'default',
-          defaultSound: true,
-          defaultVibrateTimings: true,
-        },
+        ...(isCallInvite
+          ? { ttl: 30_000 }
+          : {
+              notification: {
+                channelId,
+                icon: ANDROID_ICON,
+                color: BRAND_COLOR,
+                sound: 'default',
+                defaultSound: true,
+                defaultVibrateTimings: true,
+              },
+            }),
       },
       apns: {
         headers: {
           // Time-sensitive wakes the lock screen for agent alarms.
           'apns-priority': '10',
-          ...(actionRequired ? { 'apns-push-type': 'alert' } : {}),
+          ...(actionRequired || isCallInvite ? { 'apns-push-type': 'alert' } : {}),
         },
         payload: {
-          aps: {
-            sound: 'default',
-            badge: 1,
-            'content-available': 1,
-            'interruption-level': actionRequired ? 'time-sensitive' : 'active',
-          },
+          aps: isCallInvite
+            ? {
+                alert: { title: payload.title, body: payload.body },
+                sound: 'default',
+                'content-available': 1,
+                'interruption-level': 'time-sensitive',
+              }
+            : {
+                sound: 'default',
+                badge: 1,
+                'content-available': 1,
+                'interruption-level': actionRequired ? 'time-sensitive' : 'active',
+              },
         },
       },
     };
@@ -407,8 +430,43 @@ function buildPayload(event: string, data: any): PushPayload | null {
       };
     }
 
-    default:
+    case 'taxi:message': {
+      const bookingId = asString(data?.bookingId);
+      const text = asString(data?.text ?? data?.message);
+      const senderRole = asString(data?.senderRole);
+      const senderName = asString(data?.senderName);
+      const fallbackTitle =
+        senderRole === 'driver' ? 'New message from your driver' : 'New message from your passenger';
+      return {
+        title: asString(data?.title) || (senderName ? `New message from ${senderName}` : fallbackTitle),
+        body: text || 'You have a new message',
+        type: 'taxi_message',
+        entityId: bookingId || undefined,
+        data: { ...(data && typeof data === 'object' ? data : {}), bookingId, type: 'taxi_message' },
+      };
+    }
+
+    default: {
+      // Taxi alerts: title/body are produced by TaxiNotificationService.
+      if (event.startsWith('taxi_')) {
+        const body = asString(data?.message);
+        if (!body) return null;
+        const bookingId = asString(data?.bookingId);
+        const tripId = asString(data?.tripId);
+        return {
+          title: asString(data?.title) || 'Katisha Taxi',
+          body,
+          type: event,
+          entityId: bookingId || tripId || undefined,
+          data: {
+            ...(data && typeof data === 'object' ? data : {}),
+            bookingId,
+            tripId,
+          },
+        };
+      }
       return null;
+    }
   }
 }
 
