@@ -79,7 +79,10 @@ function straightLineRoute(waypoints: LngLat[]): DrivingRoute {
   for (let i = 1; i < waypoints.length; i++) {
     meters += haversineMeters(waypoints[i - 1], waypoints[i]);
   }
-  const distanceMeters = Math.max(1, Math.round(meters * 1.25));
+  // Use the true polyline length (no inflation): it must match the length of
+  // the 2-point trip route geometry so scheduled detour checks compare like
+  // with like (tripPart vs along-route segment).
+  const distanceMeters = Math.max(1, Math.round(meters));
   return {
     geometry: {
       type: 'LineString',
