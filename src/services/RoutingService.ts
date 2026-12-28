@@ -64,9 +64,15 @@ let directionsCooldownUntil = 0;
  * instead of failing every taxi search/booking. Off by default and always off
  * in tests; enable with ROUTING_ALLOW_STRAIGHT_LINE_FALLBACK=true.
  */
+// Enabled by default in dev/demo environments (anything that is not test or
+// production) so Mapbox slowness can never block the test backend; production
+// always keeps real road routing. Set ROUTING_ALLOW_STRAIGHT_LINE_FALLBACK=false
+// to disable it locally.
+const ROUTING_FALLBACK_FLAG = String(process.env.ROUTING_ALLOW_STRAIGHT_LINE_FALLBACK || '').toLowerCase();
 const ALLOW_STRAIGHT_LINE_FALLBACK =
   process.env.NODE_ENV !== 'test' &&
-  String(process.env.ROUTING_ALLOW_STRAIGHT_LINE_FALLBACK || '').toLowerCase() === 'true';
+  process.env.NODE_ENV !== 'production' &&
+  ROUTING_FALLBACK_FLAG !== 'false';
 
 function straightLineRoute(waypoints: LngLat[]): DrivingRoute {
   let meters = 0;
@@ -325,6 +331,12 @@ const mapboxProvider: RoutingProvider = {
     if (q.length < 2) return [];
     const limit = Math.min(10, Math.max(1, Math.floor(Number(options.limit) || 6)));
     const local = localPlaceMatches(q, limit);
+    // Demo/test mode: answer from the built-in Rwandan place catalogue instantly
+    // (no Mapbox Geocoding round-trip that can time out on a small instance).
+    if (ALLOW_STRAIGHT_LINE_FALLBACK) {
+      placeCache.set(`${q.toLowerCase()}|${limit}|local`, local);
+      return local;
+    }
     if (!token) {
       if (local.length > 0) return local;
       throw new PlaceSearchUnavailableError('Mapbox token is not configured');
