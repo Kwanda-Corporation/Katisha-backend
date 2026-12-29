@@ -1301,11 +1301,11 @@ describe('Refund rules on rejection, timeout and cancellation', () => {
     ).toBe(1);
   });
 
-  it('expires unanswered live requests after 60 s, releases seats and refunds minus the fee', async () => {
+  it('expires unanswered live requests after 10 min, releases seats and refunds minus the fee', async () => {
     const admin = await makeAdmin();
     const driver = await makeApprovedDriver(admin);
     const trip = await publishTrip(driver.token, driver.vehicleId, { seatsTotal: 2 });
-    await goLive(driver.token, trip._id, KIGALI); // live trip => 60-second answer window
+    await goLive(driver.token, trip._id, KIGALI); // live trip => 10-minute answer window
     const passenger = await registerUser();
 
     const created = await requestBooking(passenger.token, trip._id);
@@ -1314,10 +1314,10 @@ describe('Refund rules on rejection, timeout and cancellation', () => {
     expect((await TaxiTrip.findById(trip._id))!.seatsAvailable).toBe(1);
 
     // Before the deadline the sweeper does nothing.
-    expect(await expireDueTaxiBookings(new Date(Date.now() + 30_000))).toBe(0);
+    expect(await expireDueTaxiBookings(new Date(Date.now() + 300_000))).toBe(0);
 
-    // After the 60 s deadline the request expires.
-    expect(await expireDueTaxiBookings(new Date(Date.now() + 61_000))).toBe(1);
+    // After the 10-minute deadline the request expires.
+    expect(await expireDueTaxiBookings(new Date(Date.now() + 601_000))).toBe(1);
     const db = await TaxiBooking.findById(booking.id);
     expect(db!.status).toBe('expired');
     expect(db!.paymentStatus).toBe('refunded');
@@ -1330,7 +1330,7 @@ describe('Refund rules on rejection, timeout and cancellation', () => {
     ).toBe(1);
 
     // Sweeping again does nothing (idempotent).
-    expect(await expireDueTaxiBookings(new Date(Date.now() + 120_000))).toBe(0);
+    expect(await expireDueTaxiBookings(new Date(Date.now() + 1_200_000))).toBe(0);
     expect((await TaxiTrip.findById(trip._id))!.seatsAvailable).toBe(2);
   });
 
